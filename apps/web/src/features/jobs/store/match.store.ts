@@ -74,6 +74,7 @@ export interface AnalysisRecord {
 
 interface MatchState {
   matches: Record<string, MatchReport>;
+  cacheKeys: Record<string, string>;
   loading: Record<string, boolean>;
   errors: Record<string, string>;
 
@@ -318,6 +319,7 @@ const initialHistory: AnalysisRecord[] = [
 
 export const useMatchStore = create<MatchState>((set, get) => ({
   matches: {},
+  cacheKeys: {},
   loading: {},
   errors: {},
 
@@ -328,7 +330,27 @@ export const useMatchStore = create<MatchState>((set, get) => ({
 
   calculateMatch: async (job, profileState, qualityScore, force = false) => {
     const id = job.id;
-    if (!force && get().matches[id]) return;
+    const yearsOfExp = profileState.profile?.career?.yearsOfExperience || 0;
+    const skillsKey = profileState.skills
+      .map((s) => s.name)
+      .sort()
+      .join(",");
+    const cacheKey = [
+      id,
+      qualityScore,
+      yearsOfExp,
+      skillsKey,
+      profileState.education.length,
+      profileState.preferences?.preferredLocation ||
+        profileState.profile?.career?.preferredLocation ||
+        "",
+      profileState.preferences?.expectedSalary || "",
+      profileState.preferences?.workMode ||
+        profileState.profile?.career?.workPreference ||
+        "",
+    ].join("|");
+
+    if (!force && get().matches[id] && get().cacheKeys[id] === cacheKey) return;
 
     set((state) => ({
       loading: { ...state.loading, [id]: true },
@@ -336,11 +358,6 @@ export const useMatchStore = create<MatchState>((set, get) => ({
     }));
 
     try {
-      // Simulate evaluation latency (400ms) for high fidelity feedback
-      await new Promise((resolve) => setTimeout(resolve, 400));
-
-      const yearsOfExp = profileState.profile?.career?.yearsOfExperience || 0;
-
       const report = matchEngineService.calculateOverallMatch(
         profileState.skills,
         profileState.education,
@@ -348,10 +365,12 @@ export const useMatchStore = create<MatchState>((set, get) => ({
         yearsOfExp,
         job,
         qualityScore,
+        profileState.profile?.career,
       );
 
       set((state) => ({
         matches: { ...state.matches, [id]: report },
+        cacheKeys: { ...state.cacheKeys, [id]: cacheKey },
         loading: { ...state.loading, [id]: false },
       }));
     } catch {

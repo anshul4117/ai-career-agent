@@ -338,6 +338,7 @@ export class JobsService {
             select: {
               id: true,
               source: true,
+              sourceJobId: true,
               sourceJobUrl: true,
             },
             take: 1,
@@ -424,7 +425,11 @@ export class JobsService {
     return {
       ...job,
       isSaved,
-      primaryApplyUrl: job.applyUrl || job.jobSources[0]?.sourceJobUrl || "",
+      primaryApplyUrl:
+        job.validatedApplyUrl ||
+        job.applyUrl ||
+        job.jobSources[0]?.sourceJobUrl ||
+        "",
     };
   }
 
@@ -477,7 +482,17 @@ export class JobsService {
                 name: true,
                 logoUrl: true,
                 websiteUrl: true,
+                industry: true,
               },
+            },
+            jobSources: {
+              select: {
+                id: true,
+                source: true,
+                sourceJobId: true,
+                sourceJobUrl: true,
+              },
+              take: 1,
             },
           },
         },
@@ -490,6 +505,11 @@ export class JobsService {
       savedAt: s.createdAt,
       savedNotes: s.notes,
       isSaved: true,
+      primaryApplyUrl:
+        s.job.validatedApplyUrl ||
+        s.job.applyUrl ||
+        s.job.jobSources[0]?.sourceJobUrl ||
+        "",
     }));
   }
 

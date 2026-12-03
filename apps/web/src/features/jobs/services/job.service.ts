@@ -9,7 +9,9 @@ import type {
 } from "../types/jobs.types";
 import { useProfileStore } from "@/features/profile";
 import { matchEngineService } from "./match-engine.service";
+import { qualityEngineService } from "./quality-engine.service";
 import { apiClient } from "@/lib/api-client";
+import { formatJobDescription } from "../utils/job-description";
 
 export interface RawBackendJob {
   id: string;
@@ -55,6 +57,90 @@ export interface RawBackendJob {
   isSaved?: boolean;
 }
 
+function deriveFrontendJobSource(
+  raw: RawBackendJob,
+  applyUrl: string,
+): Job["source"] {
+  const sourceJobId = (raw.jobSources?.[0]?.sourceJobId || "").toLowerCase();
+  const rawSource = String(
+    raw.jobSources?.[0]?.source || raw.source || "",
+  ).toLowerCase();
+  const applyLower = applyUrl.toLowerCase();
+
+  if (
+    sourceJobId.startsWith("greenhouse-") ||
+    rawSource.includes("greenhouse") ||
+    applyLower.includes("greenhouse.io")
+  ) {
+    return "greenhouse";
+  }
+  if (
+    sourceJobId.startsWith("lever-") ||
+    rawSource.includes("lever") ||
+    applyLower.includes("lever.co")
+  ) {
+    return "lever";
+  }
+  if (
+    sourceJobId.startsWith("ashby-") ||
+    rawSource.includes("ashby") ||
+    applyLower.includes("ashbyhq.com")
+  ) {
+    return "ashby";
+  }
+  if (
+    sourceJobId.startsWith("workable-") ||
+    rawSource.includes("workable") ||
+    applyLower.includes("workable.com")
+  ) {
+    return "workable";
+  }
+  if (
+    sourceJobId.startsWith("smartrecruiters-") ||
+    rawSource.includes("smartrecruiters") ||
+    applyLower.includes("smartrecruiters.com")
+  ) {
+    return "smartrecruiters";
+  }
+  if (sourceJobId.startsWith("remotive-") || rawSource.includes("remotive")) {
+    return "remotive";
+  }
+  if (sourceJobId.startsWith("remoteok-") || rawSource.includes("remoteok")) {
+    return "remoteok";
+  }
+  if (sourceJobId.startsWith("jooble-") || rawSource.includes("jooble")) {
+    return "jooble";
+  }
+  if (sourceJobId.startsWith("adzuna-") || rawSource.includes("adzuna")) {
+    return "adzuna";
+  }
+  if (sourceJobId.startsWith("careerjet-") || rawSource.includes("careerjet")) {
+    return "careerjet";
+  }
+  if (sourceJobId.startsWith("jsearch-") || rawSource.includes("jsearch")) {
+    return "jsearch";
+  }
+  if (rawSource.includes("wellfound")) return "wellfound";
+  if (rawSource.includes("yc") || rawSource.includes("ycombinator")) {
+    return "ycombinator";
+  }
+  if (rawSource.includes("company")) return "company";
+  return "manual";
+}
+
+function computeFreshnessFromDate(postedDate: string): number {
+  const ageDays = Math.max(
+    0,
+    (Date.now() - new Date(postedDate).getTime()) / (24 * 60 * 60 * 1000),
+  );
+  if (ageDays < 1) return 95;
+  if (ageDays <= 3) return 80;
+  if (ageDays <= 7) return 60;
+  if (ageDays <= 14) return 40;
+  if (ageDays <= 30) return 20;
+  return 0;
+}
+
 export function mapBackendJobToFrontendJob(raw: RawBackendJob): Job {
   const workModeStr = String(raw.workMode || "").toLowerCase();
   const remoteType: RemoteType = workModeStr.includes("remote")
@@ -80,16 +166,14 @@ export function mapBackendJobToFrontendJob(raw: RawBackendJob): Job {
         ? "mid"
         : "entry";
 
-  const rawSource = String(
-    raw.jobSources?.[0]?.source || raw.source || "manual",
-  ).toLowerCase();
-  const source: Job["source"] = rawSource.includes("wellfound")
-    ? "wellfound"
-    : rawSource.includes("yc") || rawSource.includes("ycombinator")
-      ? "ycombinator"
-      : rawSource.includes("greenhouse")
-        ? "greenhouse"
-        : "manual";
+  const externalApplyUrl =
+    raw.validatedApplyUrl || raw.primaryApplyUrl || raw.applyUrl || "";
+  const source = deriveFrontendJobSource(raw, externalApplyUrl);
+  const postedDate = raw.postedAt || new Date().toISOString();
+  const freshnessScore =
+    raw.qualityBreakdown?.freshness !== undefined
+      ? Math.round((raw.qualityBreakdown.freshness / 15) * 100)
+      : computeFreshnessFromDate(postedDate);
 
   return {
     id: raw.id,
@@ -108,21 +192,20 @@ export function mapBackendJobToFrontendJob(raw: RawBackendJob): Job {
     salaryMax: raw.salaryMax ?? null,
     currency: raw.currency || "INR",
     experienceLevel,
+    experienceMinYears: raw.experienceMinYears,
     skillsRequired: raw.skillsRequired || [],
     benefits: raw.benefits || [],
-    description: raw.description || "",
+    description: formatJobDescription(raw.description || ""),
     responsibilities: raw.responsibilities || [],
     requirements: raw.requirements || [],
-    postedDate: raw.postedAt || new Date().toISOString(),
+    postedDate,
     expiryDate: raw.expiresAt || null,
     source,
     sourceJobId: raw.jobSources?.[0]?.sourceJobId || raw.id,
-    externalApplyUrl:
-      raw.validatedApplyUrl || raw.primaryApplyUrl || raw.applyUrl || "",
-    trustScore: raw.qualityScore || 85,
-    freshnessScore: raw.qualityBreakdown?.freshness
-      ? Math.round((raw.qualityBreakdown.freshness / 15) * 100)
-      : 90,
+    externalApplyUrl,
+    trustScore: raw.qualityScore ?? 85,
+    backendQualityScore: raw.qualityScore,
+    freshnessScore,
     isSaved: !!raw.isSaved,
     isApplied: false,
     viewedAt: null,
@@ -237,7 +320,8 @@ export const jobService = {
     limit: number;
   }): Promise<{ jobs: Job[]; total: number }> {
     // 1. Filter jobs
-    let filtered = await this.getAllJobs();
+    const allJobs = await this.getAllJobs();
+    let filtered = [...allJobs];
     const { filters } = params;
 
     if (filters.keyword) {
@@ -401,43 +485,43 @@ export const jobService = {
       filtered = filtered.filter((j) => !!j.easyApply);
     }
 
-    if (filters.matchScoreMin !== null) {
-      const minScore = filters.matchScoreMin;
-      filtered = filtered.filter((j) => j.trustScore >= minScore);
-    }
-
-    // Map AI match and quality scores dynamically based on the current candidate profile
+    // Map AI match and quality scores dynamically using unified engines
     const profileState = useProfileStore.getState();
     const userProfile = profileState.profile;
+    const yearsOfExp = userProfile?.career?.yearsOfExperience || 0;
 
     let jobsWithScores = filtered.map((job) => {
-      const qualityScore = Math.round(
-        job.freshnessScore * 0.4 + job.trustScore * 0.6,
+      const qualityReport = qualityEngineService.evaluateJobQuality(
+        job,
+        allJobs,
       );
-      let matchScore = 0;
-      let missingSkillsCount = 0;
-      if (userProfile) {
-        const yearsOfExp = userProfile.career?.yearsOfExperience || 0;
-        const report = matchEngineService.calculateOverallMatch(
-          profileState.skills,
-          profileState.education,
-          profileState.preferences,
-          yearsOfExp,
-          job,
-          qualityScore,
-        );
-        matchScore = report.overallScore;
-        missingSkillsCount = report.skills.missing.length;
-      } else {
-        matchScore = Math.round(job.trustScore * 0.8);
-      }
+      const qualityScore = qualityReport.overallScore;
+      const report = matchEngineService.calculateOverallMatch(
+        profileState.skills,
+        profileState.education,
+        profileState.preferences,
+        yearsOfExp,
+        job,
+        qualityScore,
+        userProfile?.career,
+      );
+      const matchScore = report.overallScore;
+      const missingSkillsCount = report.skills.missing.length;
       return {
         ...job,
+        matchScore,
         computedMatchScore: matchScore,
         computedQualityScore: qualityScore,
         missingSkillsCount,
       };
     });
+
+    if (filters.matchScoreMin !== null) {
+      const minScore = filters.matchScoreMin;
+      jobsWithScores = jobsWithScores.filter(
+        (j) => j.computedMatchScore >= minScore,
+      );
+    }
 
     // Apply filters.matchFilter
     if (filters.matchFilter && filters.matchFilter !== "all") {

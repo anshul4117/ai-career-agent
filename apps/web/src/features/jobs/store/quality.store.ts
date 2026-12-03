@@ -23,6 +23,7 @@ export interface QualityReport {
 
 interface QualityState {
   reports: Record<string, QualityReport>;
+  cacheKeys: Record<string, string>;
   loading: Record<string, boolean>;
   errors: Record<string, string>;
 
@@ -40,14 +41,16 @@ interface QualityState {
 
 export const useQualityStore = create<QualityState>((set, get) => ({
   reports: {},
+  cacheKeys: {},
   loading: {},
   errors: {},
 
   calculateJobQuality: async (job, allJobs, force = false) => {
     const id = job.id;
+    const cacheKey = `${id}|${allJobs.length}|${job.postedDate}|${job.description.length}|${job.salaryMin ?? ""}|${job.salaryMax ?? ""}`;
 
-    // Return early if cached and not forcing recalculation
-    if (!force && get().reports[id]) return;
+    // Return early only if cached with identical inputs and not forcing recalculation
+    if (!force && get().reports[id] && get().cacheKeys[id] === cacheKey) return;
 
     set((state) => ({
       loading: { ...state.loading, [id]: true },
@@ -55,36 +58,11 @@ export const useQualityStore = create<QualityState>((set, get) => ({
     }));
 
     try {
-      // 800ms simulated delay as requested in Phase 6 requirements
-      await new Promise((resolve) => setTimeout(resolve, 800));
-
-      const duplicateRes = qualityEngineService.calculateDuplicate(
-        job,
-        allJobs,
-      );
-      const freshnessRes = qualityEngineService.calculateFreshness(job);
-      const trustRes = qualityEngineService.calculateTrust(job);
-      const overallRes = qualityEngineService.calculateOverallQuality(
-        duplicateRes.status,
-        freshnessRes.score,
-        trustRes.score,
-      );
-
-      const report: QualityReport = {
-        duplicateStatus: duplicateRes.status,
-        duplicateReason: duplicateRes.reason,
-        freshnessScore: freshnessRes.score,
-        freshnessLabel: freshnessRes.label,
-        freshnessCategory: freshnessRes.category,
-        trustScore: trustRes.score,
-        trustLabel: trustRes.label,
-        trustFactors: trustRes.factors,
-        overallScore: overallRes.score,
-        overallLabel: overallRes.label,
-      };
+      const report = qualityEngineService.evaluateJobQuality(job, allJobs);
 
       set((state) => ({
         reports: { ...state.reports, [id]: report },
+        cacheKeys: { ...state.cacheKeys, [id]: cacheKey },
         loading: { ...state.loading, [id]: false },
       }));
     } catch {

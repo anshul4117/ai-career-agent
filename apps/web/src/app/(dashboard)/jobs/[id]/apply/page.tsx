@@ -12,6 +12,9 @@ import { jobService } from "@/features/jobs/services/job.service";
 import { useJobsStore } from "@/features/jobs/store/jobs.store";
 import { useBookmarkStore } from "@/features/jobs/store/bookmark.store";
 import { useApplicationStore } from "@/features/applications/store/application.store";
+import { useProfileStore } from "@/features/profile";
+import { matchEngineService } from "@/features/jobs/services/match-engine.service";
+import { qualityEngineService } from "@/features/jobs/services/quality-engine.service";
 import type { Job } from "@/features/jobs/types/jobs.types";
 import { mockResumes } from "@/features/resume/mock/resumes";
 import { FileText, Briefcase, Sparkles, Check } from "lucide-react";
@@ -38,6 +41,40 @@ export default function ApplyJobPage({ params }: ApplyJobPageProps) {
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showSuccessModal, setShowSuccessModal] = useState(false);
+
+  const profileState = useProfileStore();
+  const { loadProfile } = profileState;
+
+  useEffect(() => {
+    if (
+      !profileState.profile &&
+      !profileState.isLoading &&
+      !profileState.error
+    ) {
+      loadProfile();
+    }
+  }, [
+    profileState.profile,
+    profileState.isLoading,
+    profileState.error,
+    loadProfile,
+  ]);
+
+  const evaluatedQuality = job
+    ? qualityEngineService.evaluateJobQuality(job)
+    : null;
+  const evaluatedMatch =
+    job && evaluatedQuality
+      ? matchEngineService.calculateOverallMatch(
+          profileState.skills,
+          profileState.education,
+          profileState.preferences,
+          profileState.profile?.career?.yearsOfExperience || 0,
+          job,
+          evaluatedQuality.overallScore,
+          profileState.profile?.career,
+        )
+      : null;
 
   useEffect(() => {
     const loadJob = async () => {
@@ -97,8 +134,8 @@ export default function ApplyJobPage({ params }: ApplyJobPageProps) {
             jobId: job.id,
             jobTitle: job.title,
             company: job.companyInfo.name,
-            matchScore: job.trustScore,
-            jobQuality: job.freshnessScore,
+            matchScore: evaluatedMatch?.overallScore ?? job.trustScore,
+            jobQuality: evaluatedQuality?.overallScore ?? job.freshnessScore,
             status: "APPLIED",
             appliedAt: new Date().toISOString(),
             source: job.source ? job.source.toUpperCase() : "Direct Portal",
@@ -353,7 +390,7 @@ export default function ApplyJobPage({ params }: ApplyJobPageProps) {
                   Match Score
                 </p>
                 <span className="text-xl font-black text-success">
-                  {job.trustScore}% Match
+                  {evaluatedMatch?.overallScore ?? job.trustScore}% Match
                 </span>
               </div>
             </div>

@@ -35,6 +35,8 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { motion, AnimatePresence } from "framer-motion";
+import { JobDescriptionContent } from "./job-description-content";
+import { formatJobDescription } from "../utils/job-description";
 
 const container = {
   hidden: { opacity: 0 },
@@ -76,10 +78,28 @@ export function JobDetailsPane({ job }: JobDetailsPaneProps) {
     calculateMatch,
   } = useMatchStore();
   const profileState = useProfileStore();
+  const { loadProfile } = profileState;
+
+  useEffect(() => {
+    if (
+      !profileState.profile &&
+      !profileState.isLoading &&
+      !profileState.error
+    ) {
+      loadProfile();
+    }
+  }, [
+    profileState.profile,
+    profileState.isLoading,
+    profileState.error,
+    loadProfile,
+  ]);
 
   useEffect(() => {
     const loadQuality = async () => {
-      const allJobs = await jobService.getAllJobs();
+      const storeJobs = useJobsStore.getState().jobs;
+      const allJobs =
+        storeJobs.length > 0 ? storeJobs : await jobService.getAllJobs();
       await calculateJobQuality(job, allJobs);
     };
     loadQuality();
@@ -91,7 +111,7 @@ export function JobDetailsPane({ job }: JobDetailsPaneProps) {
 
   useEffect(() => {
     const loadMatchData = async () => {
-      if (!report || !profileState.profile) return;
+      if (!report || profileState.isLoading) return;
       await calculateMatch(
         job,
         {
@@ -107,6 +127,7 @@ export function JobDetailsPane({ job }: JobDetailsPaneProps) {
   }, [
     job,
     report,
+    profileState.isLoading,
     profileState.profile,
     profileState.skills,
     profileState.education,
@@ -115,7 +136,9 @@ export function JobDetailsPane({ job }: JobDetailsPaneProps) {
   ]);
 
   const handleRecalculate = async () => {
-    const allJobs = await jobService.getAllJobs();
+    const storeJobs = useJobsStore.getState().jobs;
+    const allJobs =
+      storeJobs.length > 0 ? storeJobs : await jobService.getAllJobs();
     await calculateJobQuality(job, allJobs, true);
 
     const latestQualityReport = useQualityStore.getState().reports[job.id];
@@ -123,19 +146,17 @@ export function JobDetailsPane({ job }: JobDetailsPaneProps) {
       ? latestQualityReport.overallScore
       : 80;
 
-    if (profileState.profile) {
-      await calculateMatch(
-        job,
-        {
-          skills: profileState.skills,
-          education: profileState.education,
-          preferences: profileState.preferences,
-          profile: profileState.profile,
-        },
-        latestQualityScore,
-        true,
-      );
-    }
+    await calculateMatch(
+      job,
+      {
+        skills: profileState.skills,
+        education: profileState.education,
+        preferences: profileState.preferences,
+        profile: profileState.profile,
+      },
+      latestQualityScore,
+      true,
+    );
     toast.success("AI match and quality metrics refreshed!");
   };
 
@@ -195,12 +216,19 @@ export function JobDetailsPane({ job }: JobDetailsPaneProps) {
       if (existing) {
         await appStore.updateStatus(existing.id, "APPLIED");
       } else {
+        const computedMatchScore =
+          matches[job.id]?.overallScore ??
+          job.matchScore ??
+          report?.overallScore ??
+          job.trustScore;
+        const computedQualityScore = report?.overallScore ?? job.trustScore;
+
         await appStore.addApplication({
           jobId: job.id,
           jobTitle: job.title,
           company: job.companyInfo.name,
-          matchScore: job.trustScore,
-          jobQuality: job.freshnessScore,
+          matchScore: computedMatchScore,
+          jobQuality: computedQualityScore,
           status: "APPLIED",
           appliedAt: new Date().toISOString(),
           source: job.source ? job.source.toUpperCase() : "Direct Portal",
@@ -250,8 +278,17 @@ export function JobDetailsPane({ job }: JobDetailsPaneProps) {
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-[9px] font-black uppercase bg-primary text-white border-2 border-border px-2 py-0.5 rounded-sm brutal-shadow-xs">
-              Match Score: {job.trustScore}%
+              {matches[job.id]
+                ? `Match Score: ${matches[job.id].overallScore}% (${matches[job.id].overallLabel})`
+                : profileState.isLoading || matchLoading[job.id]
+                  ? "Calculating Match..."
+                  : `Match Score: ${job.matchScore ?? report?.overallScore ?? job.trustScore}%`}
             </span>
+            {report && (
+              <span className="text-[9px] font-black uppercase bg-surface-secondary text-foreground border-2 border-border px-2 py-0.5 rounded-sm">
+                Quality: {report.overallScore}% ({report.overallLabel})
+              </span>
+            )}
             <span className="text-[8px] font-black uppercase text-foreground-muted tracking-widest">
               Source: {job.source}
             </span>
@@ -371,44 +408,46 @@ export function JobDetailsPane({ job }: JobDetailsPaneProps) {
             <h3 className="text-[10px] font-black uppercase tracking-widest text-foreground border-b-2 border-border/10 pb-2 mb-3">
               Description
             </h3>
-            <p className="text-xs font-semibold text-foreground-secondary leading-relaxed max-w-3xl">
-              {job.description}
-            </p>
+            <JobDescriptionContent description={job.description} />
           </BrutalCard>
 
-          <BrutalCard className="border-2 border-border bg-surface p-5 rounded-sm">
-            <h3 className="text-[10px] font-black uppercase tracking-widest text-foreground border-b-2 border-border/10 pb-2 mb-3">
-              Key Responsibilities
-            </h3>
-            <ul className="space-y-2 max-w-3xl">
-              {job.responsibilities.map((resp, i) => (
-                <li
-                  key={i}
-                  className="flex gap-2 text-xs font-semibold text-foreground-secondary leading-relaxed"
-                >
-                  <span className="text-primary font-black shrink-0">•</span>
-                  <span>{resp}</span>
-                </li>
-              ))}
-            </ul>
-          </BrutalCard>
+          {job.responsibilities.length > 0 && (
+            <BrutalCard className="border-2 border-border bg-surface p-5 rounded-sm">
+              <h3 className="text-[10px] font-black uppercase tracking-widest text-foreground border-b-2 border-border/10 pb-2 mb-3">
+                Key Responsibilities
+              </h3>
+              <ul className="space-y-2 max-w-3xl">
+                {job.responsibilities.map((resp, i) => (
+                  <li
+                    key={i}
+                    className="flex gap-2 text-xs font-semibold text-foreground-secondary leading-relaxed"
+                  >
+                    <span className="text-primary font-black shrink-0">•</span>
+                    <span>{resp}</span>
+                  </li>
+                ))}
+              </ul>
+            </BrutalCard>
+          )}
 
-          <BrutalCard className="border-2 border-border bg-surface p-5 rounded-sm">
-            <h3 className="text-[10px] font-black uppercase tracking-widest text-foreground border-b-2 border-border/10 pb-2 mb-3">
-              Key Requirements
-            </h3>
-            <ul className="space-y-2 max-w-3xl">
-              {job.requirements.map((req, i) => (
-                <li
-                  key={i}
-                  className="flex gap-2 text-xs font-semibold text-foreground-secondary leading-relaxed"
-                >
-                  <span className="text-primary font-black shrink-0">•</span>
-                  <span>{req}</span>
-                </li>
-              ))}
-            </ul>
-          </BrutalCard>
+          {job.requirements.length > 0 && (
+            <BrutalCard className="border-2 border-border bg-surface p-5 rounded-sm">
+              <h3 className="text-[10px] font-black uppercase tracking-widest text-foreground border-b-2 border-border/10 pb-2 mb-3">
+                Key Requirements
+              </h3>
+              <ul className="space-y-2 max-w-3xl">
+                {job.requirements.map((req, i) => (
+                  <li
+                    key={i}
+                    className="flex gap-2 text-xs font-semibold text-foreground-secondary leading-relaxed"
+                  >
+                    <span className="text-primary font-black shrink-0">•</span>
+                    <span>{req}</span>
+                  </li>
+                ))}
+              </ul>
+            </BrutalCard>
+          )}
 
           {/* AI Match Insights */}
           {matchLoading[job.id] ? (
@@ -442,6 +481,22 @@ export function JobDetailsPane({ job }: JobDetailsPaneProps) {
               const matchReport = matches[job.id];
               return (
                 <div className="space-y-6">
+                  {(!profileState.profile ||
+                    profileState.skills.length === 0) && (
+                    <BrutalCard className="border-2 border-dashed border-primary/50 bg-primary/5 p-3.5 rounded-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <p className="text-[10px] font-bold text-foreground-secondary leading-snug">
+                        Add skills and career preferences to your profile to
+                        personalize your Match Score breakdown.
+                      </p>
+                      <Button
+                        variant="ghost"
+                        onClick={() => router.push("/profile")}
+                        className="h-8 px-3 text-[9px] font-black uppercase border-2 border-border bg-surface hover:bg-surface-secondary shrink-0 rounded-sm"
+                      >
+                        Update Profile
+                      </Button>
+                    </BrutalCard>
+                  )}
                   {/* 1. Match Breakdown Progress Indicators */}
                   <BrutalCard className="border-2 border-border bg-surface p-5 rounded-sm">
                     <h3 className="text-[10px] font-black uppercase tracking-widest text-foreground border-b-2 border-border/10 pb-2 mb-4 flex justify-between items-center">
@@ -905,11 +960,13 @@ export function JobDetailsPane({ job }: JobDetailsPaneProps) {
                   const ageMs = Date.now() - new Date(job.postedDate).getTime();
                   if (ageMs > 30 * 24 * 60 * 60 * 1000)
                     warnings.push("Expired Job");
-                  if (job.trustScore < 80) warnings.push("Unverified Company");
-                  if (job.trustScore < 50) warnings.push("Suspicious Job");
+                  if (report.duplicateStatus === "Duplicate")
+                    warnings.push("Duplicate Posting");
+                  if (report.trustScore < 50)
+                    warnings.push("Limited Trust Signals");
                   if (job.externalApplyUrl && !job.easyApply)
                     warnings.push("External Redirect");
-                  if (job.description.length < 150)
+                  if (formatJobDescription(job.description).length < 150)
                     warnings.push("Incomplete Description");
 
                   // Get AI Insights
@@ -1367,7 +1424,11 @@ export function JobDetailsPane({ job }: JobDetailsPaneProps) {
                       <div className="flex justify-between items-center text-[10px] font-bold text-foreground-muted uppercase">
                         <span>Match Rating</span>
                         <span className="font-black text-primary">
-                          {job.trustScore}% Match
+                          {matches[job.id]?.overallScore ??
+                            job.matchScore ??
+                            report?.overallScore ??
+                            job.trustScore}
+                          % Match
                         </span>
                       </div>
                     </div>

@@ -34,6 +34,9 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { mockJobs } from "@/features/jobs/mock/jobs-data";
+import { useProfileStore } from "@/features/profile";
+import { matchEngineService } from "@/features/jobs/services/match-engine.service";
+import { qualityEngineService } from "@/features/jobs/services/quality-engine.service";
 
 export default function JobsPage() {
   const router = useRouter();
@@ -102,10 +105,48 @@ export default function JobsPage() {
   const [isSaveSearchOpen, setIsSaveSearchOpen] = useState(false);
   const [searchNameInput, setSearchNameInput] = useState("");
 
+  const profileState = useProfileStore();
+  const { loadProfile } = profileState;
+
+  // Load profile for accurate match scores & sorting
+  useEffect(() => {
+    if (
+      !profileState.profile &&
+      !profileState.isLoading &&
+      !profileState.error
+    ) {
+      loadProfile();
+    }
+  }, [
+    profileState.profile,
+    profileState.isLoading,
+    profileState.error,
+    loadProfile,
+  ]);
+
   // Load initial jobs
   useEffect(() => {
     fetchJobs();
   }, [fetchJobs]);
+
+  // Re-sort/re-filter when profile hydrates under match-based views
+  useEffect(() => {
+    if (
+      profileState.profile &&
+      (sorting === "match" ||
+        (filters.matchFilter && filters.matchFilter !== "all") ||
+        filters.matchScoreMin !== null)
+    ) {
+      fetchJobs();
+    }
+  }, [
+    profileState.profile,
+    profileState.skills,
+    sorting,
+    filters.matchFilter,
+    filters.matchScoreMin,
+    fetchJobs,
+  ]);
 
   // Sync local keyword/location inputs if filters state is restored/changed
   useEffect(() => {
@@ -993,14 +1034,29 @@ export default function JobsPage() {
                     <td className="p-3 font-extrabold text-[9px] uppercase text-foreground-secondary bg-surface-secondary/20">
                       Profile Compatibility
                     </td>
-                    {comparedJobs.map((job) => (
-                      <td
-                        key={job.id}
-                        className="p-3 border-l border-border/20 font-black font-mono text-[10px] text-foreground"
-                      >
-                        {job.trustScore}% Trust Score
-                      </td>
-                    ))}
+                    {comparedJobs.map((job) => {
+                      const q = qualityEngineService.evaluateJobQuality(
+                        job,
+                        jobs,
+                      );
+                      const m = matchEngineService.calculateOverallMatch(
+                        profileState.skills,
+                        profileState.education,
+                        profileState.preferences,
+                        profileState.profile?.career?.yearsOfExperience || 0,
+                        job,
+                        q.overallScore,
+                        profileState.profile?.career,
+                      );
+                      return (
+                        <td
+                          key={job.id}
+                          className="p-3 border-l border-border/20 font-black font-mono text-[10px] text-foreground"
+                        >
+                          {m.overallScore}% Match • {q.overallScore}% Quality
+                        </td>
+                      );
+                    })}
                   </tr>
 
                   {/* Row 7: Action */}

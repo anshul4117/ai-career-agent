@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import Image from "next/image";
 import { cn } from "@/lib/utils";
+import { getJobDescriptionSnippet } from "../utils/job-description";
 
 interface SavedJobCardProps {
   job: Job;
@@ -209,7 +210,7 @@ export const SavedJobCard = React.memo(function SavedJobCard({
 
         {/* Description Snippet */}
         <p className="text-[9px] font-semibold text-foreground-muted line-clamp-2 mt-2 leading-relaxed">
-          {job.description}
+          {getJobDescriptionSnippet(job.description)}
         </p>
 
         {/* Notes content */}

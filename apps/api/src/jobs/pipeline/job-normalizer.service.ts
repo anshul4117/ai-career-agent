@@ -3,6 +3,7 @@ import * as crypto from "crypto";
 import { EmploymentType, SalaryPeriod, WorkMode } from "@prisma/client";
 import { NormalizedJob, RawJobInput } from "./types/job-pipeline.types";
 import { LocationDerivationService } from "./stages/location-derivation.service";
+import { normalizeJobDescription } from "./utils/job-description.util";
 
 const TECH_SKILLS_TAXONOMY = [
   "JavaScript",
@@ -83,7 +84,7 @@ export class JobNormalizerService {
   normalize(raw: RawJobInput): NormalizedJob {
     const title = this.cleanString(raw.title);
     const companyName = this.cleanString(raw.companyName);
-    const description = raw.description?.trim() || "";
+    const description = normalizeJobDescription(raw.description);
     const rawLocation = this.cleanString(
       raw.rawLocation || raw.location || "Remote",
     );
@@ -515,7 +516,7 @@ export class JobNormalizerService {
     return null;
   }
 
-  private extractSections(description: string): {
+  extractSections(description: string): {
     responsibilities: string[];
     requirements: string[];
     benefits: string[];
@@ -527,46 +528,71 @@ export class JobNormalizerService {
 
     let currentSection:
       "responsibilities" | "requirements" | "benefits" | "none" = "none";
+    let hasBulletsInSection = false;
 
     for (const line of lines) {
       const trimmed = line.trim();
-      const lower = trimmed.toLowerCase();
+      if (!trimmed) continue;
 
-      if (
-        lower.includes("responsibilit") ||
-        lower.includes("what you will do") ||
-        lower.includes("duties")
-      ) {
-        currentSection = "responsibilities";
-        continue;
-      } else if (
-        lower.includes("requirement") ||
-        lower.includes("what you need") ||
-        lower.includes("qualificat")
-      ) {
-        currentSection = "requirements";
-        continue;
-      } else if (
-        lower.includes("benefit") ||
-        lower.includes("perks") ||
-        lower.includes("what we offer")
-      ) {
-        currentSection = "benefits";
-        continue;
-      }
-
-      if (
+      const isBullet =
         trimmed.startsWith("-") ||
         trimmed.startsWith("*") ||
-        trimmed.startsWith("•")
-      ) {
+        trimmed.startsWith("•");
+      const isMarkdownHeading = /^#{1,6}\s+/.test(trimmed);
+      const isLikelyHeading =
+        !isBullet &&
+        trimmed.length <= 80 &&
+        (isMarkdownHeading || !trimmed.endsWith("."));
+
+      if (isLikelyHeading) {
+        const lower = trimmed.replace(/^#+\s*/, "").toLowerCase();
+
+        if (
+          lower.includes("responsibilit") ||
+          lower.includes("what you will do") ||
+          lower.includes("what you'll do") ||
+          lower.includes("duties")
+        ) {
+          currentSection = "responsibilities";
+          hasBulletsInSection = false;
+          continue;
+        } else if (
+          lower.includes("requirement") ||
+          lower.includes("what you need") ||
+          lower.includes("qualificat") ||
+          lower.includes("what we're looking for") ||
+          lower.includes("who you are")
+        ) {
+          currentSection = "requirements";
+          hasBulletsInSection = false;
+          continue;
+        } else if (
+          lower.includes("benefit") ||
+          lower.includes("perks") ||
+          lower.includes("what we offer")
+        ) {
+          currentSection = "benefits";
+          hasBulletsInSection = false;
+          continue;
+        } else if (isMarkdownHeading || trimmed.endsWith(":")) {
+          currentSection = "none";
+          hasBulletsInSection = false;
+          continue;
+        }
+      }
+
+      if (isBullet) {
         const item = trimmed.replace(/^[-*•]\s*/, "");
-        if (item.length > 5) {
+        if (item.length > 5 && currentSection !== "none") {
+          hasBulletsInSection = true;
           if (currentSection === "responsibilities")
             responsibilities.push(item);
           if (currentSection === "requirements") requirements.push(item);
           if (currentSection === "benefits") benefits.push(item);
         }
+      } else if (hasBulletsInSection) {
+        currentSection = "none";
+        hasBulletsInSection = false;
       }
     }
 

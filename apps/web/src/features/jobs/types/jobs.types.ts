@@ -29,11 +29,28 @@ export interface Job {
   requirements: string[];
   postedDate: string;
   expiryDate: string | null;
-  source: "wellfound" | "ycombinator" | "greenhouse" | "manual";
+  source:
+    | "wellfound"
+    | "ycombinator"
+    | "greenhouse"
+    | "lever"
+    | "ashby"
+    | "workable"
+    | "smartrecruiters"
+    | "remotive"
+    | "remoteok"
+    | "jooble"
+    | "adzuna"
+    | "careerjet"
+    | "jsearch"
+    | "company"
+    | "manual";
   sourceJobId: string;
   externalApplyUrl: string;
   trustScore: number;
   freshnessScore: number;
+  backendQualityScore?: number;
+  experienceMinYears?: number;
   matchScore?: number;
   isSaved: boolean;
   savedAt?: string;
