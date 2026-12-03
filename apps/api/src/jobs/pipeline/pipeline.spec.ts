@@ -96,6 +96,80 @@ describe("Job Pipeline Services", () => {
         normalizer.detectIsIndiaJob("Berlin, Germany", "DevOps", "Berlin team"),
       ).toBe(false);
     });
+
+    it("should decode HTML-encoded Greenhouse descriptions and extract sections cleanly", () => {
+      const raw: RawJobInput = {
+        externalId: "greenhouse-coinbase-1",
+        source: "COMPANY",
+        title: "Payments Risk Analyst II",
+        companyName: "Coinbase",
+        location: "Hyderabad, India",
+        description: `&lt;div class=&quot;content-intro&quot;&gt;&lt;p&gt;Ready to do the most impactful work? At&amp;nbsp;&lt;a href=&quot;https://www.coinbase.com/?a=1&amp;amp;b=2&quot;&gt;Coinbase&lt;/a&gt;, we&#39;re building the future.&lt;/p&gt;&lt;/div&gt;&lt;p&gt;&lt;strong&gt;Responsibilities:&lt;/strong&gt;&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;Conduct detailed reviews of escalated customer accounts.&lt;/li&gt;
+&lt;li&gt;Analyze fraud trends and patterns in payment activities.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;&lt;strong&gt;&amp;nbsp;&lt;/strong&gt;&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;Requirements:&lt;/strong&gt;&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;Minimum of 1 year of experience in payments risk.&lt;/li&gt;
+&lt;li&gt;Proficiency in English communication.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;div class=&quot;pay-range&quot;&gt;&lt;span&gt;₹860,050&lt;/span&gt;&lt;span class=&quot;divider&quot;&gt;&amp;mdash;&lt;/span&gt;&lt;span&gt;₹860,050 INR&lt;/span&gt;&lt;/div&gt;
+&lt;div class=&quot;content-conclusion&quot;&gt;&lt;ul&gt;&lt;li&gt;Equal Opportunity Employer: Coinbase is an Equal Opportunity Employer.&lt;/li&gt;&lt;/ul&gt;&lt;/div&gt;`,
+        applyUrl: "https://boards.greenhouse.io/coinbase/jobs/1",
+      };
+
+      const normalized = normalizer.normalize(raw);
+
+      expect(normalized.description).not.toContain("&lt;");
+      expect(normalized.description).not.toContain("&gt;");
+      expect(normalized.description).not.toContain("&quot;");
+      expect(normalized.description).not.toContain("&nbsp;");
+      expect(normalized.description).not.toContain("<div");
+      expect(normalized.description).toContain(
+        "At Coinbase, we're building the future.",
+      );
+      expect(normalized.description).toContain("₹860,050—₹860,050 INR");
+      expect(normalized.responsibilities).toEqual([
+        "Conduct detailed reviews of escalated customer accounts.",
+        "Analyze fraud trends and patterns in payment activities.",
+      ]);
+      expect(normalized.requirements).toEqual([
+        "Minimum of 1 year of experience in payments risk.",
+        "Proficiency in English communication.",
+      ]);
+    });
+
+    it("should normalize raw HTML descriptions while preserving plain markdown comparisons", () => {
+      const htmlRaw: RawJobInput = {
+        externalId: "remotive-1",
+        source: "REMOTIVE",
+        title: "Senior Backend Engineer",
+        companyName: "Acme",
+        description: `<h2><strong>About Acme</strong></h2><p>We build cloud systems.<br/>Join us today.</p><ul><li><p>Design APIs in TypeScript &amp; Go</p></li></ul>`,
+        applyUrl: "https://acme.com/jobs/1",
+      };
+
+      const htmlNormalized = normalizer.normalize(htmlRaw);
+      expect(htmlNormalized.description).toBe(
+        "### About Acme\n\nWe build cloud systems.\nJoin us today.\n\n- Design APIs in TypeScript & Go",
+      );
+
+      const mdRaw: RawJobInput = {
+        externalId: "india-tech-1",
+        source: "COMPANY",
+        title: "SDE",
+        companyName: "Zepto",
+        description:
+          "### Responsibilities\n- Write tests with coverage >80% and latency <100ms.",
+        applyUrl: "https://zeptonow.com/careers",
+      };
+
+      const mdNormalized = normalizer.normalize(mdRaw);
+      expect(mdNormalized.description).toContain(">80%");
+      expect(mdNormalized.description).toContain("<100ms");
+    });
   });
 
   describe("JobSpamDetectorService", () => {

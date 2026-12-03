@@ -1,4 +1,5 @@
 import type { Job } from "../types/jobs.types";
+import { formatJobDescription } from "../utils/job-description";
 
 export interface DuplicateResult {
   status: "Unique" | "Possible Duplicate" | "Duplicate";
@@ -28,6 +29,32 @@ export interface TrustResult {
 export interface OverallQualityResult {
   score: number; // 0 to 100
   label: "Excellent" | "Good" | "Average" | "Poor";
+}
+
+const VERIFIED_PROVIDER_SOURCES = new Set<Job["source"]>([
+  "wellfound",
+  "ycombinator",
+  "greenhouse",
+  "lever",
+  "ashby",
+  "workable",
+  "smartrecruiters",
+  "remotive",
+  "remoteok",
+  "company",
+]);
+
+export interface EvaluatedJobQuality {
+  duplicateStatus: "Unique" | "Possible Duplicate" | "Duplicate";
+  duplicateReason: string;
+  freshnessScore: number;
+  freshnessLabel: string;
+  freshnessCategory: FreshnessResult["category"];
+  trustScore: number;
+  trustLabel: "Low" | "Medium" | "High" | "Verified";
+  trustFactors: TrustFactorEvaluation[];
+  overallScore: number;
+  overallLabel: "Excellent" | "Good" | "Average" | "Poor";
 }
 
 export const qualityEngineService = {
@@ -146,11 +173,8 @@ export const qualityEngineService = {
       {
         name: "Verified Provider Source",
         description:
-          "Ingested from a reputable board such as Y Combinator or Greenhouse.",
-        met:
-          job.source === "wellfound" ||
-          job.source === "ycombinator" ||
-          job.source === "greenhouse",
+          "Ingested from a verified ATS or reputable job board such as Greenhouse, Lever, Ashby, or Y Combinator.",
+        met: VERIFIED_PROVIDER_SOURCES.has(job.source),
       },
       {
         name: "Indexed Job Board",
@@ -174,7 +198,7 @@ export const qualityEngineService = {
         name: "Detailed Job Specifications",
         description:
           "Description contains rich information outlining expectations (> 150 chars).",
-        met: !!job.description && job.description.length > 150,
+        met: formatJobDescription(job.description).length > 150,
       },
       {
         name: "Secure Application Portal",
@@ -184,8 +208,11 @@ export const qualityEngineService = {
       {
         name: "Verified Hiring Partner",
         description:
-          "Company represents an actively managed account or easy-apply partner.",
-        met: job.easyApply === true || job.trustScore >= 85,
+          "Company represents an actively managed account or verified hiring partner.",
+        met:
+          job.easyApply === true ||
+          job.trustScore >= 75 ||
+          (job.backendQualityScore ?? 0) >= 75,
       },
     ];
 
@@ -236,6 +263,33 @@ export const qualityEngineService = {
     return {
       score,
       label,
+    };
+  },
+
+  /**
+   * Computes a unified quality report synchronously so cards, lists, and detail panes stay consistent.
+   */
+  evaluateJobQuality(job: Job, allJobs: Job[] = []): EvaluatedJobQuality {
+    const duplicateRes = this.calculateDuplicate(job, allJobs);
+    const freshnessRes = this.calculateFreshness(job);
+    const trustRes = this.calculateTrust(job);
+    const overallRes = this.calculateOverallQuality(
+      duplicateRes.status,
+      freshnessRes.score,
+      trustRes.score,
+    );
+
+    return {
+      duplicateStatus: duplicateRes.status,
+      duplicateReason: duplicateRes.reason,
+      freshnessScore: freshnessRes.score,
+      freshnessLabel: freshnessRes.label,
+      freshnessCategory: freshnessRes.category,
+      trustScore: trustRes.score,
+      trustLabel: trustRes.label,
+      trustFactors: trustRes.factors,
+      overallScore: overallRes.score,
+      overallLabel: overallRes.label,
     };
   },
 };

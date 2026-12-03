@@ -15,6 +15,8 @@ import {
 import { cn } from "@/lib/utils";
 import { useProfileStore } from "@/features/profile";
 import { matchEngineService } from "../services/match-engine.service";
+import { qualityEngineService } from "../services/quality-engine.service";
+import { getJobDescriptionSnippet } from "../utils/job-description";
 
 interface JobCardProps {
   job: Job;
@@ -54,49 +56,47 @@ export const JobCard = React.memo(function JobCard({
     return `${diffDays} days ago`;
   };
 
+  const evaluatedQuality = qualityEngineService.evaluateJobQuality(job);
+
   const getQualityBadge = () => {
-    const score = Math.round(job.freshnessScore * 0.4 + job.trustScore * 0.6);
-    if (job.trustScore >= 85) {
+    if (evaluatedQuality.overallLabel === "Excellent") {
       return {
-        label: "Verified",
+        label: `Quality ${evaluatedQuality.overallScore}%`,
         className:
           "bg-green-50 dark:bg-green-500/10 text-green-700 dark:text-green-400 border-green-300 dark:border-green-500/30 border",
       };
     }
-    if (job.freshnessScore >= 80) {
+    if (evaluatedQuality.overallLabel === "Good") {
       return {
-        label: "Fresh",
+        label: `Quality ${evaluatedQuality.overallScore}%`,
         className:
           "bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-400 border-blue-300 dark:border-blue-500/30 border",
       };
     }
-    if (score >= 70) {
+    if (evaluatedQuality.overallLabel === "Average") {
       return {
-        label: "Trusted",
+        label: `Quality ${evaluatedQuality.overallScore}%`,
         className:
           "bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-300 dark:border-amber-500/30 border",
       };
     }
     return {
-      label: "Good",
-      className:
-        "bg-gray-50 dark:bg-surface-secondary text-gray-700 dark:text-foreground-secondary border-gray-300 border",
+      label: `Quality ${evaluatedQuality.overallScore}%`,
+      className: "bg-red-50 text-red-700 border-red-300 border",
     };
   };
 
   const getMatchBadge = () => {
-    if (!profileState.profile) return null;
-    const qualityScore = Math.round(
-      job.freshnessScore * 0.4 + job.trustScore * 0.6,
-    );
-    const yearsOfExp = profileState.profile.career?.yearsOfExperience || 0;
+    if (!profileState.profile && profileState.isLoading) return null;
+    const yearsOfExp = profileState.profile?.career?.yearsOfExperience || 0;
     const report = matchEngineService.calculateOverallMatch(
       profileState.skills,
       profileState.education,
       profileState.preferences,
       yearsOfExp,
       job,
-      qualityScore,
+      evaluatedQuality.overallScore,
+      profileState.profile?.career,
     );
 
     let colorClass = "bg-red-50 text-red-700 border-red-300 border";
@@ -220,7 +220,7 @@ export const JobCard = React.memo(function JobCard({
 
         {/* Description Snippet */}
         <p className="text-[9px] font-semibold text-foreground-muted line-clamp-2 mt-2 leading-relaxed">
-          {job.description}
+          {getJobDescriptionSnippet(job.description)}
         </p>
 
         {/* Technical tags */}
