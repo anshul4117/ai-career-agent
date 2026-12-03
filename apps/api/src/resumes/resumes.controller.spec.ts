@@ -1,4 +1,5 @@
 import { Test, TestingModule } from "@nestjs/testing";
+import type { Response } from "express";
 import { AuthenticatedRequest, ResumesController } from "./resumes.controller";
 import { ResumesService } from "./resumes.service";
 
@@ -99,5 +100,62 @@ describe("ResumesController", () => {
 
     expect(mockResumesService.delete).toHaveBeenCalledWith("user-1", "res-1");
     expect(result.success).toBe(true);
+  });
+
+  it("should serve downloaded resume with safe attachment and nosniff headers", async () => {
+    mockResumesService.getFilePathForUser.mockResolvedValue(
+      "/tmp/uploads/resumes/user-1/abc-123.pdf",
+    );
+    const mockRes = {
+      setHeader: jest.fn(),
+      sendFile: jest.fn(),
+    } as unknown as Response;
+
+    await controller.downloadFile(
+      mockUserReq,
+      "user-1",
+      "abc-123.pdf",
+      mockRes,
+    );
+
+    expect(mockResumesService.getFilePathForUser).toHaveBeenCalledWith(
+      "user-1",
+      "user-1/abc-123.pdf",
+    );
+    expect(mockRes.setHeader).toHaveBeenCalledWith(
+      "X-Content-Type-Options",
+      "nosniff",
+    );
+    expect(mockRes.setHeader).toHaveBeenCalledWith(
+      "Content-Type",
+      "application/pdf",
+    );
+    expect(mockRes.setHeader).toHaveBeenCalledWith(
+      "Content-Disposition",
+      'attachment; filename="abc-123.pdf"',
+    );
+    expect(mockRes.sendFile).toHaveBeenCalledWith(
+      "/tmp/uploads/resumes/user-1/abc-123.pdf",
+      expect.any(Function),
+    );
+  });
+
+  it("should pass encoded traversal segments to service for rejection", async () => {
+    mockResumesService.getFilePathForUser.mockRejectedValue(
+      new Error("Forbidden"),
+    );
+    const mockRes = {
+      setHeader: jest.fn(),
+      sendFile: jest.fn(),
+    } as unknown as Response;
+
+    await expect(
+      controller.downloadFile(
+        mockUserReq,
+        "user-1",
+        "..%2fuser-2%2fevil.pdf",
+        mockRes,
+      ),
+    ).rejects.toThrow("Forbidden");
   });
 });

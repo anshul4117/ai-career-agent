@@ -1,5 +1,11 @@
-import { Injectable, Logger, NotFoundException } from "@nestjs/common";
+import {
+  Injectable,
+  Logger,
+  NotFoundException,
+  Optional,
+} from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
+import { ResumeStorageService } from "../resumes/storage/resume-storage.service";
 import { CreateUserDto } from "./dto/create-user.dto";
 import { UpdateUserDto } from "./dto/update-user.dto";
 
@@ -58,7 +64,10 @@ export function formatUserResponse<T extends UserWithProfilePayload>(
 export class UsersService {
   private readonly logger = new Logger(UsersService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly storageService?: ResumeStorageService,
+  ) {}
 
   async createUser(data: CreateUserDto) {
     return this.prisma.user.create({
@@ -191,27 +200,67 @@ export class UsersService {
 
     // Step 3: Reliable object-storage cleanup AFTER transaction has committed
     if (fileKeysToCleanup.size > 0) {
-      await this.dispatchStorageCleanup(Array.from(fileKeysToCleanup));
+      await this.dispatchStorageCleanup(Array.from(fileKeysToCleanup), userId);
     }
   }
 
-  /**
-   * Dispatch background cleanup of orphaned object-storage assets.
-   * Catches errors gracefully to guarantee audit trail preservation.
-   */
-  private async dispatchStorageCleanup(fileKeys: string[]): Promise<void> {
-    this.logger.log(
-      `Dispatched object-storage cleanup for ${fileKeys.length} files: ${fileKeys.join(", ")}`,
-    );
-    try {
-      // Background cleanup hook: When external S3 / Cloudflare R2 service is active,
-      // dispatch deleteObject commands.
-      for (const key of fileKeys) {
-        this.logger.debug(`Purging storage asset: ${key}`);
-      }
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      this.logger.error(`Failed to purge object-storage files: ${message}`);
+  private belongsToDeletedUser(keyOrUrl: string, userId: string): boolean {
+    if (this.storageService) {
+      return this.storageService.belongsToUser(keyOrUrl, userId);
     }
+    const stripped = keyOrUrl.replace(/^\/api\/v1\/resumes\/files\//, "");
+    return (
+      stripped.startsWith(`${userId}/`) ||
+      keyOrUrl.includes(`/resumes/${userId}/`)
+    );
+  }
+
+  private async deleteWithRetry(
+    keyOrUrl: string,
+    maxAttempts = 3,
+  ): Promise<boolean> {
+    if (!this.storageService) return false;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const deleted = await this.storageService.deleteFile(keyOrUrl);
+        if (deleted) return true;
+      } catch {
+        // Retry below
+      }
+      if (attempt < maxAttempts) {
+        await new Promise((resolve) => setTimeout(resolve, attempt * 100));
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Dispatch retryable post-commit cleanup of owned storage assets without logging private keys.
+   */
+  private async dispatchStorageCleanup(
+    fileKeys: string[],
+    userId?: string,
+  ): Promise<void> {
+    const ownedKeys = userId
+      ? fileKeys.filter((key) => this.belongsToDeletedUser(key, userId))
+      : fileKeys;
+
+    if (ownedKeys.length === 0 || !this.storageService) {
+      return;
+    }
+
+    let deletedCount = 0;
+    const results = await Promise.allSettled(
+      ownedKeys.map((key) => this.deleteWithRetry(key)),
+    );
+    for (const res of results) {
+      if (res.status === "fulfilled" && res.value) {
+        deletedCount++;
+      }
+    }
+
+    this.logger.log(
+      `Post-commit storage cleanup finished: ${deletedCount}/${ownedKeys.length} asset(s) removed.`,
+    );
   }
 }

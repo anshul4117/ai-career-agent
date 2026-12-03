@@ -5,7 +5,15 @@ import {
   Injectable,
   Logger,
 } from "@nestjs/common";
+import * as crypto from "crypto";
 import { Request } from "express";
+
+function safeCompareSecret(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
 
 @Injectable()
 export class AdminGuard implements CanActivate {
@@ -14,10 +22,14 @@ export class AdminGuard implements CanActivate {
   canActivate(context: ExecutionContext): boolean {
     const request = context.switchToHttp().getRequest<Request>();
     const adminKey = request.headers["x-admin-key"] as string | undefined;
-    const configuredAdminKey = process.env.ADMIN_API_KEY || "dev-admin-key";
+    const configuredAdminKey = process.env.ADMIN_API_KEY?.trim();
 
-    // 1. Verify via x-admin-key header
-    if (adminKey && adminKey === configuredAdminKey) {
+    // 1. Verify via x-admin-key header (never fall back to a hardcoded secret)
+    if (
+      adminKey &&
+      configuredAdminKey &&
+      safeCompareSecret(adminKey, configuredAdminKey)
+    ) {
       return true;
     }
 

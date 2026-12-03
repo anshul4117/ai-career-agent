@@ -154,8 +154,32 @@ describe("AuthController", () => {
         "",
         expect.objectContaining({ httpOnly: false, maxAge: 0, path: "/" }),
       );
+      expect(res.cookie).toHaveBeenCalledWith(
+        "aca-csrf-token",
+        "",
+        expect.objectContaining({ httpOnly: false, maxAge: 0, path: "/" }),
+      );
       expect(res.json).toHaveBeenCalledWith({
         message: "Logged out successfully",
+      });
+    });
+  });
+
+  describe("getCsrfToken", () => {
+    it("issues aca-csrf-token cookie and returns csrfToken", () => {
+      const res = mockRes();
+      (res as unknown as { setHeader: jest.Mock }).setHeader = jest.fn();
+      const req = { cookies: {} } as unknown as Request;
+
+      authController.getCsrfToken(req, res);
+
+      expect(res.cookie).toHaveBeenCalledWith(
+        "aca-csrf-token",
+        expect.any(String),
+        expect.objectContaining({ httpOnly: false, path: "/" }),
+      );
+      expect(res.json).toHaveBeenCalledWith({
+        csrfToken: expect.any(String),
       });
     });
   });

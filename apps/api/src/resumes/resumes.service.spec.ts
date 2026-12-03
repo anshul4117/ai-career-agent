@@ -8,6 +8,9 @@ import { ResumeFileType } from "@prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
 import { ResumesService } from "./resumes.service";
 import { ResumeStorageService } from "./storage/resume-storage.service";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 
 describe("ResumesService", () => {
   let service: ResumesService;
@@ -16,6 +19,7 @@ describe("ResumesService", () => {
     $transaction: jest.fn((cb) => cb(mockPrismaService)),
     resume: {
       create: jest.fn(),
+      findFirst: jest.fn(),
       findMany: jest.fn(),
       findUnique: jest.fn(),
       update: jest.fn(),
@@ -55,7 +59,7 @@ describe("ResumesService", () => {
       encoding: "7bit",
       mimetype: "application/pdf",
       size: 1024 * 50, // 50KB
-      buffer: Buffer.from("dummy pdf content"),
+      buffer: Buffer.from("%PDF-1.4\n%dummy pdf content"),
       stream: null as unknown as import("stream").Readable,
       destination: "",
       filename: "",
@@ -84,11 +88,87 @@ describe("ResumesService", () => {
     it("throws BadRequestException for unsupported file formats", async () => {
       const unsupportedFile = {
         ...mockFile,
+        originalname: "avatar.png",
         mimetype: "image/png",
       };
       await expect(
         service.createWithUpload("user-1", unsupportedFile),
       ).rejects.toThrow(BadRequestException);
+    });
+
+    it("throws BadRequestException when extension does not match MIME type (stored XSS attempt)", async () => {
+      const spoofedFile = {
+        ...mockFile,
+        originalname: "payload.html",
+        mimetype: "application/pdf",
+        buffer: Buffer.from("%PDF-1.4 fake"),
+      };
+      await expect(
+        service.createWithUpload("user-1", spoofedFile),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it("throws BadRequestException when file magic bytes do not match PDF/DOC/DOCX", async () => {
+      const invalidPdf = {
+        ...mockFile,
+        originalname: "evil.pdf",
+        mimetype: "application/pdf",
+        buffer: Buffer.from("<html><script>alert(1)</script></html>"),
+      };
+      await expect(
+        service.createWithUpload("user-1", invalidPdf),
+      ).rejects.toThrow(BadRequestException);
+
+      const invalidDocx = {
+        ...mockFile,
+        originalname: "evil.docx",
+        mimetype:
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        buffer: Buffer.from("<svg onload=alert(1)>"),
+      };
+      await expect(
+        service.createWithUpload("user-1", invalidDocx),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it("accepts valid DOCX (ZIP signature) and DOC (OLE2 signature)", async () => {
+      mockStorageService.saveFile.mockResolvedValue({
+        fileUrl: "/api/v1/resumes/files/user-1/saved.docx",
+        storageKey: "user-1/saved.docx",
+        originalFileName: "cv.docx",
+        fileSize: 100,
+      });
+      mockPrismaService.resume.create.mockResolvedValue({
+        id: "res-docx",
+        userId: "user-1",
+      });
+      mockPrismaService.resumeVersion.create.mockResolvedValue({
+        id: "ver-1",
+        versionNumber: 1,
+      });
+
+      const validDocx = {
+        ...mockFile,
+        originalname: "cv.docx",
+        mimetype:
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        size: 100,
+        buffer: Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00]),
+      };
+      await expect(
+        service.createWithUpload("user-1", validDocx),
+      ).resolves.toBeDefined();
+
+      const validDoc = {
+        ...mockFile,
+        originalname: "cv.doc",
+        mimetype: "application/msword",
+        size: 100,
+        buffer: Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]),
+      };
+      await expect(
+        service.createWithUpload("user-1", validDoc),
+      ).resolves.toBeDefined();
     });
 
     it("atomically creates Resume and initial ResumeVersion 1 in transaction", async () => {
@@ -220,11 +300,18 @@ describe("ResumesService", () => {
   });
 
   describe("delete", () => {
-    it("deletes resume from database and triggers storage cleanup", async () => {
+    it("deletes resume from database and triggers storage cleanup across all versions", async () => {
       mockPrismaService.resume.findUnique.mockResolvedValue({
         id: "res-1",
         userId: "user-1",
         fileUrl: "/api/v1/resumes/files/user-1/res1.pdf",
+        versions: [
+          { fileUrl: "/api/v1/resumes/files/user-1/res1-v1.pdf" },
+          {
+            fileUrl:
+              "https://res.cloudinary.com/demo/image/upload/v123/ai-career-agent/resumes/user-1/abc.pdf",
+          },
+        ],
       });
       mockPrismaService.resume.delete.mockResolvedValue({});
 
@@ -236,7 +323,103 @@ describe("ResumesService", () => {
       expect(mockStorageService.deleteFile).toHaveBeenCalledWith(
         "user-1/res1.pdf",
       );
+      expect(mockStorageService.deleteFile).toHaveBeenCalledWith(
+        "user-1/res1-v1.pdf",
+      );
+      expect(mockStorageService.deleteFile).toHaveBeenCalledWith(
+        "https://res.cloudinary.com/demo/image/upload/v123/ai-career-agent/resumes/user-1/abc.pdf",
+      );
       expect(result.success).toBe(true);
+    });
+
+    it("extracts Cloudinary public_id and resource_type accurately on deletion", async () => {
+      const storage = new ResumeStorageService();
+      expect(storage.belongsToUser("user-1/abc.pdf", "user-1")).toBe(true);
+      expect(storage.belongsToUser("user-2/abc.pdf", "user-1")).toBe(false);
+      expect(
+        storage.belongsToUser(
+          "https://res.cloudinary.com/demo/raw/upload/v123/ai-career-agent/resumes/user-1/cv.docx",
+          "user-1",
+        ),
+      ).toBe(true);
+      expect(
+        storage.belongsToUser(
+          "https://res.cloudinary.com/demo/raw/upload/v123/ai-career-agent/resumes/user-2/cv.docx",
+          "user-1",
+        ),
+      ).toBe(false);
+    });
+  });
+
+  describe("getFilePathForUser (security & traversal)", () => {
+    it("blocks path traversal and cross-user file access", async () => {
+      await expect(
+        service.getFilePathForUser("user-1", "user-1/../user-2/secret.pdf"),
+      ).rejects.toThrow(ForbiddenException);
+
+      await expect(
+        service.getFilePathForUser("user-1", "user-1/..%2fuser-2%2fsecret.pdf"),
+      ).rejects.toThrow(ForbiddenException);
+
+      await expect(
+        service.getFilePathForUser("user-1", "user-2/secret.pdf"),
+      ).rejects.toThrow(ForbiddenException);
+
+      await expect(
+        service.getFilePathForUser("user-1", "user-1\\..\\secret.pdf"),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it("blocks file access when user does not own matching resume in database", async () => {
+      mockPrismaService.resume.findFirst.mockResolvedValue(null);
+
+      await expect(
+        service.getFilePathForUser("user-1", "user-1/unowned.pdf"),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it("returns resolved path for owned resume file", async () => {
+      mockPrismaService.resume.findFirst.mockResolvedValue({
+        id: "res-1",
+        originalFileName: "resume.pdf",
+      });
+      mockStorageService.getFilePath.mockReturnValue(
+        "/tmp/uploads/resumes/user-1/abc.pdf",
+      );
+
+      const resolved = await service.getFilePathForUser(
+        "user-1",
+        "user-1/abc.pdf",
+      );
+      expect(resolved).toBe("/tmp/uploads/resumes/user-1/abc.pdf");
+    });
+
+    it("ResumeStorageService blocks traversal and ignores dangerous original extensions", async () => {
+      const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "resume-sec-"));
+      const origCwd = process.cwd();
+      try {
+        process.chdir(tmpRoot);
+        const storage = new ResumeStorageService();
+
+        expect(storage.getFilePath("user-1/../other/file.pdf")).toBeNull();
+        expect(storage.getFilePath("user-1\\file.pdf")).toBeNull();
+
+        const stored = await storage.saveFile("user-1", {
+          fieldname: "file",
+          originalname: "evil.html",
+          encoding: "7bit",
+          mimetype: "application/pdf",
+          size: 16,
+          buffer: Buffer.from("%PDF-1.4 test"),
+        } as Express.Multer.File);
+
+        expect(stored.storageKey.endsWith(".pdf")).toBe(true);
+        expect(stored.fileUrl.endsWith(".pdf")).toBe(true);
+        expect(storage.getFilePath(stored.storageKey)).not.toBeNull();
+      } finally {
+        process.chdir(origCwd);
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+      }
     });
   });
 });

@@ -1,60 +1,59 @@
 # AI Career Agent — Project Progress Tracker
 
-**Current Working Branch**: `feat/auth-profile-hardening`  
-**Current Milestone**: Auth, Profile & Session Hardening (Completed & Remediated)  
-**Next Milestone**: Phase 3 Resume Management & Versioning
+**Current Working Branch**: `fix/p0-critical-repairs` (branched from `720b59f`)  
+**Current Milestone**: P0 Critical Repair Sprint (Completed & Verified)  
+**Next Milestone**: P1 Remediation Sprint (Profile DTO Validation, `/health` & `/jobs/metrics`, Dockerfile/CI, Real AI/CRUD Modules)
 
 ---
 
 ## Milestone Status Overview
 
-| Phase       | Milestone                           | Status     | Key Deliverables / Changes                                                                                                                                               |
-| ----------- | ----------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Phase 0** | Workspace & Monorepo Foundation     | **DONE**   | Turborepo, NestJS backend, Next.js 15 frontend, Prisma ORM, shared tooling                                                                                               |
-| **Phase 1** | Auth, Profile & Security Foundation | **DONE**   | Refresh token rotation, replay detection, stateless JWT migration, `Profile` persistence, `DELETE /users/me` account anonymization, PostgreSQL resume ownership triggers |
-| **Phase 2** | Candidate Profile System            | **DONE**   | Registration fullName validation, atomic profile creation, complete candidate profile CRUD, master skill upserts, multi-section persistence, dynamic completion sync     |
-| **Phase 3** | Resume Management & Versioning      | **QUEUED** | Resume upload, atomic Version 1 creation, immutable content snapshots, version comparison                                                                                |
-| **Phase 4** | AI Resume Parsing & ATS Scoring     | **QUEUED** | Gemini vision/PDF parsing pipeline, section confidence scoring, keyword matching                                                                                         |
-| **Phase 5** | Job Discovery Engine                | **QUEUED** | Job scraping, normalization, deduplication, search index                                                                                                                 |
+| Phase         | Milestone                                              | Status      | Key Deliverables / Changes                                                                                                                                                     |
+| ------------- | ------------------------------------------------------ | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Phase 0**   | Workspace & Monorepo Foundation                        | **DONE**    | Turborepo, NestJS backend, Next.js 15 frontend, Prisma ORM, shared tooling                                                                                                     |
+| **Phase 1**   | Auth, Profile & Security Foundation                    | **DONE**    | Refresh token rotation, replay detection, stateless JWT migration, `Profile` persistence, `DELETE /users/me` anonymization                                                     |
+| **Phase 2**   | Candidate Profile System                               | **DONE**    | Registration `fullName` validation, atomic profile creation, complete candidate profile CRUD, completion sync                                                                  |
+| **Phase 3–5** | Resume Management, Job Pipeline & Discovery            | **PARTIAL** | Real Job Collection adapters, PostgreSQL job search/filtering, Resume CRUD + versioning; AI parsing/optimizer/cover-letter/tracker modules remain unbacked or heuristic-only   |
+| **P0 Sprint** | Critical Security, Dependency & Data-Loss Repairs      | **DONE**    | P0-A Resume File Security, P0-B Admin/CORS/Helmet/Throttler/CSRF, P0-C Critical Dependency Upgrades, P0-D Resume Builder Persistence, P0-E Cloudinary/Account Deletion Cleanup |
+| **P1 Sprint** | Validation, Health/Docker/CI & Core Feature Completion | **OPEN**    | Fix 7 Profile `PUT` DTOs, `/health` + `/jobs/metrics` order, API Dockerfile/CI tests, wire/gate mocked frontend modules                                                        |
 
 ---
 
-## Detailed Phase 1 Audit & Remediation Log
+## P0 Critical Repair Log (December 3, 2026)
 
-### 1. JWT Migration Cutoff & Security
+### P0-A. Resume File Security
 
-- **Fix**: Removed static fallback date. Implemented `getStatelessMigrationCutoff()` which dynamically derives the cutoff from `DEPLOYMENT_TIMESTAMP` (+7 days) or validated UTC `STATELESS_MIGRATION_CUTOFF`. Fails safely in production if unconfigured.
-- **Verification**: Verified via unit tests in `auth.service.spec.ts`.
+- Enforced strict extension mapping (`MIME_TO_EXT`) ignoring `file.originalname`, magic-byte signature validation (`PDF`, `DOCX`, `DOC`), and `5MB` Multer limits (`files: 1`) on resume uploads and new versions.
+- Hardened local path resolution (`path.resolve`, rejecting `\0`/`\`/`..`, enforcing exact 2-segment `<userId>/<fileName>`) and DB ownership verification (`prisma.resume.findFirst`).
+- Served local downloads with `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, and `Cache-Control: private, no-store`.
 
-### 2. Legacy JWT Concurrency & Replay Safety
+### P0-B. Admin Secret, CORS, Helmet, Rate Limiting & CSRF
 
-- **Fix**: Wrapped `migrateStatelessJwt` in `try/catch` catching Prisma `P2002` (unique constraint on `tokenHash`). Concurrent legacy token migrations now gracefully return HTTP 401 Unauthorized without creating multiple token families or emitting unhandled HTTP 500 errors.
-- **Verification**: Concurrency collision test added and passing in `auth.service.spec.ts`.
+- Removed `"dev-admin-key"` fallback from `AdminGuard`, enforced `crypto.timingSafeEqual`, and failed API startup in `NODE_ENV=production` when `ADMIN_API_KEY` is missing.
+- Locked down CORS to explicit trusted origins (removed `*` and open `*.vercel.app` regex), enabled `helmet`, added global (`120/min`) + targeted `@Throttle` rate limiting, and added Origin/Referer + `aca-csrf-token`/`X-CSRF-Token` CSRF protection (defaulting cookies to `SameSite=Lax` unless `COOKIE_SAME_SITE=none`).
+- Added `/api/v1/:path*` proxy rewrite in `apps/web/next.config.ts` (when `INTERNAL_API_URL` is set) and added CSRF header injection + `401` refresh retry to `apiClient.upload()`.
 
-### 3. Cross-Resume Version Integrity
+### P0-C. Production Dependencies
 
-- **Fix**: Created and deployed migration `20261101104000_phase1_resume_integrity_triggers` adding PostgreSQL trigger `check_resume_version_ownership()` on `resume_parse_results`, `resume_analyses`, and `job_applications`.
-- **Enforcement**: Any write referencing `resumeVersionId` where `resumeVersion.resumeId !== row.resumeId` is aborted at the database engine level (`P0001`).
+- Upgraded `next` & `eslint-config-next` to `^15.5.29`, installed `helmet@^8.3.0` and `@nestjs/throttler@^6.8.0`, and applied `npm audit fix --omit=dev`.
+- Reduced `npm audit --omit=dev` advisories from `18` (`3` critical, `13` high, `2` moderate) to `6` (`0` critical, `5` high, `1` moderate — all requiring breaking major-version changes: `prisma@6.12.0` downgrade for `effect`/`@prisma/config`, `next@16.5.0` upgrade for `postcss`, `zod@4.6.7` upgrade).
 
-### 4. Complete Account Anonymization & PII Scrubbing
+### P0-D. Resume Builder Data-Loss Fix
 
-- **Fix**: Updated `UsersService.anonymizeAndDeleteAccount` to:
-  - Preserve hiring compliance records by re-assigning `job_applications.userId` to System Archive User `00000000-0000-0000-0000-000000000000`.
-  - Scrub `candidateName`, `candidateEmail`, `candidatePhone`, and `originalFileName` in `resumeSnapshot`.
-  - Nullify `immutableFileKey` on archived job applications.
-  - Sanitize `application_status_history.message` to prevent recruiter/candidate PII retention.
-  - Cascade user deletion across personal tables (`profiles`, `resumes`, `resume_versions`, `tokens`).
-  - Collect all cloud storage references and dispatch background storage cleanup only _after_ the DB transaction commits.
-- **Endpoint**: Exposed authenticated `DELETE /users/me` in `users.controller.ts` with re-authentication password check and `"DELETE MY ACCOUNT"` confirmation phrase check.
+- Fixed `toResume()` in `apps/web/src/features/resume/services/resume.service.ts` to map `customSections`/`themeConfig` and version snapshots (`contentSnapshot`/`themeSnapshot`) instead of leaving `content` undefined.
+- Removed silent mock fallbacks on `create`/`update` failures and ensured `builderService.saveResume` & `loadResume` preserve user data and themes without overwriting with `MOCK_PROFILE`.
+
+### P0-E. Storage & Account-Deletion Cleanup
+
+- Fixed `ResumeStorageService.deleteFile()` to parse Cloudinary `public_id` and `resource_type` (`image`/`raw`/`video`) with fallback retry, stopped logging raw storage keys, and added ownership helper `belongsToUser()`.
+- Implemented post-commit retryable `UsersService.dispatchStorageCleanup` (`3` attempts, filtered by deleted user ownership) and rollback cleanup when resume upload/version transactions fail.
 
 ---
 
-## Verification Summary
+## Latest Verification Summary (`fix/p0-critical-repairs`)
 
-- **Backend Tests**: 48 passed, 0 failed (`apps/api` via Jest)
-- **Backend Type-Check**: 0 errors (`apps/api` via `tsc --noEmit`)
-- **Backend Build**: Successful (`apps/api` via `nest build`)
-- **Frontend Type-Check**: 0 errors (`apps/web` via `tsc --noEmit`)
-- **Frontend Lint**: 0 errors, 0 warnings (`apps/web` via ESLint)
-- **Frontend Build**: 46/46 static and dynamic routes compiled successfully (`apps/web` via `next build`)
-- **Database Status**: 6 migrations applied, schema up to date on Neon PostgreSQL
+- **Backend Tests**: `21` suites, `144` tests passed (`npm --workspace=@ai-career-agent/api test`)
+- **Backend Type-Check & Build**: `tsc --noEmit` (`0` errors) and `prisma generate && nest build` passed
+- **Frontend Tests**: `4` suites, `25` tests passed (`npm --workspace=@ai-career-agent/web test`)
+- **Frontend Type-Check, Lint & Build**: `tsc --noEmit` (`0` errors), `eslint . --max-warnings 0` (`0` warnings/errors), `next build` (`46/46` routes compiled cleanly)
+- **Production Dependency Audit**: `npm audit --omit=dev` -> `0` critical, `5` high, `1` moderate (`6` total; down from `18`)

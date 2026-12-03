@@ -99,11 +99,18 @@ export const builderService = {
             reject(new Error("Resume not found"));
             return;
           }
-          // If content doesn't exist, populate it with initial profile data
+          // Only initialize content if the saved resume genuinely has no content yet
           if (!resume.content) {
             resume.content = getInitialResumeContent();
-            // Save it so it gets stored in localStorage
-            await resumeService.update(id, { content: resume.content });
+            const saved = await resumeService.update(id, {
+              content: resume.content,
+            });
+            resolve({
+              ...resume,
+              ...saved,
+              content: saved.content ?? resume.content,
+            });
+            return;
           }
           resolve(resume);
         } catch (err) {
@@ -124,6 +131,7 @@ export const builderService = {
             isDefault: resume.isDefault,
             status: resume.status,
             content: resume.content,
+            theme: resume.theme,
           });
           resolve(updated);
         } catch (err) {

@@ -2,9 +2,17 @@ import { Test, TestingModule } from "@nestjs/testing";
 import { NotFoundException } from "@nestjs/common";
 import { UsersService } from "./users.service";
 import { PrismaService } from "../prisma/prisma.service";
+import { ResumeStorageService } from "../resumes/storage/resume-storage.service";
 
 describe("UsersService", () => {
   let service: UsersService;
+
+  const mockStorageService = {
+    belongsToUser: jest.fn((key: string, userId: string) =>
+      key.includes(userId),
+    ),
+    deleteFile: jest.fn(),
+  };
 
   const mockPrisma = {
     user: {
@@ -32,6 +40,10 @@ describe("UsersService", () => {
         {
           provide: PrismaService,
           useValue: mockPrisma,
+        },
+        {
+          provide: ResumeStorageService,
+          useValue: mockStorageService,
         },
       ],
     }).compile();
@@ -107,6 +119,59 @@ describe("UsersService", () => {
           "https://storage.com/v1.pdf",
           "storage-key-app-1",
         ]),
+        userId,
+      );
+    });
+
+    it("deletes owned storage files with retry, ignores other users files, and never logs private keys", async () => {
+      const userId = "target-user-1";
+      mockPrisma.user.findUnique.mockResolvedValue({
+        id: userId,
+        email: "test@example.com",
+      });
+      mockPrisma.resume.findMany.mockResolvedValue([
+        { fileUrl: `/api/v1/resumes/files/${userId}/owned.pdf` },
+        { fileUrl: `/api/v1/resumes/files/other-user-9/foreign.pdf` },
+      ]);
+      mockPrisma.resumeVersion.findMany.mockResolvedValue([]);
+      mockPrisma.jobApplication.findMany.mockResolvedValue([]);
+      mockPrisma.$transaction.mockImplementation(
+        async (
+          cb: (tx: {
+            $executeRaw: jest.Mock;
+            user: { delete: jest.Mock };
+          }) => Promise<unknown>,
+        ) =>
+          cb({
+            $executeRaw: jest.fn().mockResolvedValue(1),
+            user: { delete: jest.fn().mockResolvedValue({ id: userId }) },
+          }),
+      );
+
+      mockStorageService.deleteFile
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true);
+
+      const logSpy = jest.spyOn(
+        (service as unknown as { logger: { log: (msg: string) => void } })
+          .logger,
+        "log",
+      );
+
+      await service.anonymizeAndDeleteAccount(userId);
+
+      expect(mockStorageService.deleteFile).toHaveBeenCalledTimes(2);
+      expect(mockStorageService.deleteFile).toHaveBeenCalledWith(
+        `/api/v1/resumes/files/${userId}/owned.pdf`,
+      );
+      expect(mockStorageService.deleteFile).not.toHaveBeenCalledWith(
+        expect.stringContaining("other-user-9"),
+      );
+      expect(logSpy).toHaveBeenCalledWith(
+        expect.stringContaining("1/1 asset(s) removed"),
+      );
+      expect(logSpy).not.toHaveBeenCalledWith(
+        expect.stringContaining("owned.pdf"),
       );
     });
   });
