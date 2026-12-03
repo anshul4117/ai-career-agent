@@ -9,6 +9,7 @@ import {
   UnauthorizedException,
   UseGuards,
 } from "@nestjs/common";
+import { Throttle } from "@nestjs/throttler";
 import type { Request, Response } from "express";
 import * as bcrypt from "bcrypt";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
@@ -28,6 +29,7 @@ export class UsersController {
    * - Scrubs candidate PII while preserving anonymized compliance history.
    * - Clears authentication session cookie.
    */
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @UseGuards(JwtAuthGuard)
   @Delete("me")
   @HttpCode(HttpStatus.OK)
@@ -71,7 +73,8 @@ export class UsersController {
 
     // 4. Invalidate all session cookies
     const isProd = process.env.NODE_ENV === "production";
-    const sameSiteMode: "none" | "lax" = isProd ? "none" : "lax";
+    const sameSiteMode: "none" | "lax" =
+      process.env.COOKIE_SAME_SITE === "none" ? "none" : "lax";
     const clearOpts = {
       httpOnly: true,
       secure: isProd,
@@ -90,6 +93,7 @@ export class UsersController {
     res.clearCookie?.("aca-access-token", clearOpts);
     res.clearCookie?.("aca-refresh-token", clearOpts);
     res.cookie?.("aca-session", "", clearPublicOpts);
+    res.cookie?.("aca-csrf-token", "", clearPublicOpts);
     res.cookie?.("aca-profile-completed", "", clearPublicOpts);
 
     return {

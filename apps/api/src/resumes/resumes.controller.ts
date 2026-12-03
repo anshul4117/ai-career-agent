@@ -16,7 +16,9 @@ import {
   UseInterceptors,
 } from "@nestjs/common";
 import { FileInterceptor } from "@nestjs/platform-express";
+import { Throttle } from "@nestjs/throttler";
 import type { Request, Response } from "express";
+import * as path from "path";
 import { ResumeStatus } from "@prisma/client";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { ResumesService } from "./resumes.service";
@@ -25,6 +27,15 @@ import {
   CreateResumeVersionDto,
   UpdateResumeDto,
 } from "./dto/create-resume.dto";
+
+const MAX_UPLOAD_SIZE_BYTES = 5 * 1024 * 1024; // 5MB
+
+const DOWNLOAD_MIME_BY_EXT: Record<string, string> = {
+  ".pdf": "application/pdf",
+  ".docx":
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".doc": "application/msword",
+};
 
 export interface AuthenticatedRequest extends Request {
   user: {
@@ -41,8 +52,13 @@ export class ResumesController {
   /**
    * Upload resume and atomically create Version 1.
    */
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @Post("upload")
-  @UseInterceptors(FileInterceptor("file"))
+  @UseInterceptors(
+    FileInterceptor("file", {
+      limits: { fileSize: MAX_UPLOAD_SIZE_BYTES, files: 1 },
+    }),
+  )
   async uploadResume(
     @Req() req: AuthenticatedRequest,
     @UploadedFile() file: Express.Multer.File,
@@ -108,8 +124,13 @@ export class ResumesController {
   /**
    * Create a new immutable version for a resume.
    */
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @Post(":id/versions")
-  @UseInterceptors(FileInterceptor("file"))
+  @UseInterceptors(
+    FileInterceptor("file", {
+      limits: { fileSize: MAX_UPLOAD_SIZE_BYTES, files: 1 },
+    }),
+  )
   async createVersion(
     @Req() req: AuthenticatedRequest,
     @Param("id") id: string,
@@ -154,6 +175,24 @@ export class ResumesController {
       req.user.id,
       storageKey,
     );
-    res.sendFile(filePath);
+
+    const ext = path.extname(filePath).toLowerCase();
+    const contentType = DOWNLOAD_MIME_BY_EXT[ext] || "application/octet-stream";
+    const safeDownloadName = path
+      .basename(filePath)
+      .replace(/[^a-zA-Z0-9._-]/g, "_");
+
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Type", contentType);
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="${safeDownloadName}"`,
+    );
+    res.setHeader("Cache-Control", "private, no-store");
+    res.sendFile(filePath, (err) => {
+      if (err && !res.headersSent) {
+        res.status(404).json({ message: "File not found on storage" });
+      }
+    });
   }
 }

@@ -10,6 +10,8 @@ import {
   UnauthorizedException,
   UseGuards,
 } from "@nestjs/common";
+import { Throttle } from "@nestjs/throttler";
+import * as crypto from "crypto";
 import type { Request, Response } from "express";
 import { AuthService } from "./auth.service";
 import { RegisterDto } from "./dto/register.dto";
@@ -18,7 +20,8 @@ import { RefreshTokenDto } from "./dto/refresh-token.dto";
 import { JwtAuthGuard } from "./guards/jwt-auth.guard";
 
 const isProd = process.env.NODE_ENV === "production";
-const sameSiteMode: "none" | "lax" = isProd ? "none" : "lax";
+const sameSiteMode: "none" | "lax" =
+  process.env.COOKIE_SAME_SITE === "none" ? "none" : "lax";
 const COOKIE_OPTS = {
   httpOnly: true,
   secure: isProd,
@@ -34,11 +37,29 @@ const PUBLIC_COOKIE_OPTS = {
   maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
 };
 
+function generateCsrfToken(): string {
+  return crypto.randomBytes(32).toString("hex");
+}
+
 @Controller("auth")
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
+  // ── CSRF Token ──────────────────────────────────────────────
+  @Get("csrf")
+  getCsrfToken(@Req() req: Request, @Res() res: Response) {
+    const existing = (req?.cookies as Record<string, string> | undefined)?.[
+      "aca-csrf-token"
+    ];
+    const csrfToken = existing || generateCsrfToken();
+    res.setHeader?.("X-CSRF-Token", csrfToken);
+    res
+      .cookie("aca-csrf-token", csrfToken, PUBLIC_COOKIE_OPTS)
+      .json({ csrfToken });
+  }
+
   // ── Register ──────────────────────────────────────────────────
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @Post("register")
   async register(
     @Body() registerDto: RegisterDto,
@@ -53,6 +74,8 @@ export class AuthController {
     const data = metadata
       ? await this.authService.register(registerDto, metadata)
       : await this.authService.register(registerDto);
+    const csrfToken = generateCsrfToken();
+    res.setHeader?.("X-CSRF-Token", csrfToken);
     res
       .cookie("aca-access-token", data.accessToken, {
         ...COOKIE_OPTS,
@@ -64,6 +87,7 @@ export class AuthController {
       })
       // Keep the public session cookie so the Next.js middleware can see it
       .cookie("aca-session", "active", PUBLIC_COOKIE_OPTS)
+      .cookie("aca-csrf-token", csrfToken, PUBLIC_COOKIE_OPTS)
       .cookie(
         "aca-profile-completed",
         (data.user as { profileCompleted?: boolean }).profileCompleted
@@ -75,6 +99,7 @@ export class AuthController {
   }
 
   // ── Login ─────────────────────────────────────────────────────
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @HttpCode(HttpStatus.OK)
   @Post("login")
   async login(
@@ -90,6 +115,8 @@ export class AuthController {
     const data = metadata
       ? await this.authService.login(loginDto, metadata)
       : await this.authService.login(loginDto);
+    const csrfToken = generateCsrfToken();
+    res.setHeader?.("X-CSRF-Token", csrfToken);
     res
       .cookie("aca-access-token", data.accessToken, {
         ...COOKIE_OPTS,
@@ -100,6 +127,7 @@ export class AuthController {
         maxAge: 7 * 24 * 60 * 60 * 1000,
       })
       .cookie("aca-session", "active", PUBLIC_COOKIE_OPTS)
+      .cookie("aca-csrf-token", csrfToken, PUBLIC_COOKIE_OPTS)
       .cookie(
         "aca-profile-completed",
         (data.user as { profileCompleted?: boolean }).profileCompleted
@@ -119,6 +147,7 @@ export class AuthController {
   }
 
   // ── Refresh ───────────────────────────────────────────────────
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @HttpCode(HttpStatus.OK)
   @Post("refresh")
   async refresh(
@@ -144,12 +173,15 @@ export class AuthController {
       ? await this.authService.refreshFromToken(token, metadata)
       : await this.authService.refreshFromToken(token);
 
+    const csrfToken = generateCsrfToken();
+    res.setHeader?.("X-CSRF-Token", csrfToken);
     res
       .cookie("aca-access-token", data.accessToken, {
         ...COOKIE_OPTS,
         maxAge: 15 * 60 * 1000,
       })
       .cookie("aca-session", "active", PUBLIC_COOKIE_OPTS)
+      .cookie("aca-csrf-token", csrfToken, PUBLIC_COOKIE_OPTS)
       .cookie(
         "aca-profile-completed",
         (data.user as { profileCompleted?: boolean }).profileCompleted
@@ -187,6 +219,7 @@ export class AuthController {
       .clearCookie("aca-access-token", clearOpts)
       .clearCookie("aca-refresh-token", clearOpts)
       .cookie("aca-session", "", clearPublicOpts)
+      .cookie("aca-csrf-token", "", clearPublicOpts)
       .cookie("aca-profile-completed", "", clearPublicOpts)
       .json({ message: "Logged out successfully" });
   }

@@ -1,6 +1,8 @@
 import { apiClient } from "@/lib/api-client";
 import type {
   Resume,
+  ResumeContent,
+  ResumeTheme,
   ResumeTemplate,
   UploadedResume,
 } from "../types/resume.types";
@@ -77,11 +79,22 @@ export interface BackendResume {
     versionNumber: number;
     title: string;
     fileUrl?: string | null;
+    contentSnapshot?: Record<string, unknown> | null;
+    themeSnapshot?: Record<string, unknown> | null;
     createdAt: string;
   }>;
   analyses?: Array<{
     overallAtsScore: number;
   }>;
+}
+
+function hasNonEmptyRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(
+    value &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.keys(value).length > 0,
+  );
 }
 
 function formatBytes(bytes?: number | null): string {
@@ -117,6 +130,20 @@ export function toUploadedResume(raw: BackendResume): UploadedResume {
 
 export function toResume(raw: BackendResume): Resume {
   const latestScore = raw.analyses?.[0]?.overallAtsScore ?? 80;
+  const latestVersion = raw.versions?.[0];
+
+  const resolvedContent = hasNonEmptyRecord(raw.customSections)
+    ? (raw.customSections as unknown as ResumeContent)
+    : hasNonEmptyRecord(latestVersion?.contentSnapshot)
+      ? (latestVersion.contentSnapshot as unknown as ResumeContent)
+      : undefined;
+
+  const resolvedTheme = hasNonEmptyRecord(raw.themeConfig)
+    ? (raw.themeConfig as unknown as ResumeTheme)
+    : hasNonEmptyRecord(latestVersion?.themeSnapshot)
+      ? (latestVersion.themeSnapshot as unknown as ResumeTheme)
+      : undefined;
+
   return {
     id: raw.id,
     title: raw.title,
@@ -125,6 +152,8 @@ export function toResume(raw: BackendResume): Resume {
     status: raw.status === "ARCHIVED" ? "archived" : "active",
     isDefault: raw.isDefault,
     atsScore: Math.round(latestScore),
+    ...(resolvedContent ? { content: resolvedContent } : {}),
+    ...(resolvedTheme ? { theme: resolvedTheme } : {}),
     createdAt: raw.createdAt,
     updatedAt: raw.updatedAt,
   };
@@ -183,65 +212,34 @@ export const resumeService = {
   create: async (
     data: Omit<Resume, "id" | "atsScore" | "createdAt" | "updatedAt">,
   ): Promise<Resume> => {
-    try {
-      const raw = await apiClient.post<BackendResume>("/resumes", {
-        title: data.title,
-        templateId: data.templateId,
-        isDefault: data.isDefault,
-        status: data.status === "archived" ? "ARCHIVED" : "ACTIVE",
-        themeConfig: data.theme,
-        customSections: data.content,
-      });
-      return toResume(raw);
-    } catch {
-      return {
-        ...data,
-        id: `res_${Date.now()}`,
-        atsScore: 80,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      };
-    }
+    const raw = await apiClient.post<BackendResume>("/resumes", {
+      title: data.title,
+      templateId: data.templateId,
+      isDefault: data.isDefault,
+      status: data.status === "archived" ? "ARCHIVED" : "ACTIVE",
+      themeConfig: data.theme,
+      customSections: data.content,
+    });
+    return toResume(raw);
   },
 
   update: async (
     id: string,
     updates: Partial<Omit<Resume, "id" | "createdAt" | "updatedAt">>,
   ): Promise<Resume> => {
-    try {
-      const payload: Record<string, unknown> = {};
-      if (updates.title !== undefined) payload.title = updates.title;
-      if (updates.templateId !== undefined)
-        payload.templateId = updates.templateId;
-      if (updates.isDefault !== undefined)
-        payload.isDefault = updates.isDefault;
-      if (updates.status !== undefined) {
-        payload.status = updates.status === "archived" ? "ARCHIVED" : "ACTIVE";
-      }
-      if (updates.theme !== undefined) payload.themeConfig = updates.theme;
-      if (updates.content !== undefined)
-        payload.customSections = updates.content;
-
-      const raw = await apiClient.patch<BackendResume>(
-        `/resumes/${id}`,
-        payload,
-      );
-      return toResume(raw);
-    } catch {
-      return {
-        id,
-        title: updates.title || "Resume",
-        description: updates.description || "",
-        templateId: updates.templateId || "default",
-        status: updates.status || "active",
-        isDefault: updates.isDefault ?? false,
-        atsScore: 80,
-        content: updates.content,
-        theme: updates.theme,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      };
+    const payload: Record<string, unknown> = {};
+    if (updates.title !== undefined) payload.title = updates.title;
+    if (updates.templateId !== undefined)
+      payload.templateId = updates.templateId;
+    if (updates.isDefault !== undefined) payload.isDefault = updates.isDefault;
+    if (updates.status !== undefined) {
+      payload.status = updates.status === "archived" ? "ARCHIVED" : "ACTIVE";
     }
+    if (updates.theme !== undefined) payload.themeConfig = updates.theme;
+    if (updates.content !== undefined) payload.customSections = updates.content;
+
+    const raw = await apiClient.patch<BackendResume>(`/resumes/${id}`, payload);
+    return toResume(raw);
   },
 
   duplicate: async (id: string): Promise<Resume> => {

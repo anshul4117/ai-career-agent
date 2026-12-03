@@ -4,24 +4,24 @@ import path from "path";
 const securityHeaders = [
   {
     key: "X-DNS-Prefetch-Control",
-    value: "on"
+    value: "on",
   },
   {
     key: "X-Frame-Options",
-    value: "DENY"
+    value: "DENY",
   },
   {
     key: "X-Content-Type-Options",
-    value: "nosniff"
+    value: "nosniff",
   },
   {
     key: "Referrer-Policy",
-    value: "strict-origin-when-cross-origin"
+    value: "strict-origin-when-cross-origin",
   },
   {
     key: "Permissions-Policy",
-    value: "camera=(), microphone=(), geolocation=()"
-  }
+    value: "camera=(), microphone=(), geolocation=()",
+  },
 ];
 
 const nextConfig: NextConfig = {
@@ -32,6 +32,18 @@ const nextConfig: NextConfig = {
       {
         source: "/:path*",
         headers: securityHeaders,
+      },
+    ];
+  },
+  async rewrites() {
+    const internalApiUrl = process.env.INTERNAL_API_URL?.replace(/\/+$/, "");
+    if (!internalApiUrl) {
+      return [];
+    }
+    return [
+      {
+        source: "/api/v1/:path*",
+        destination: `${internalApiUrl}/api/v1/:path*`,
       },
     ];
   },

@@ -11,6 +11,13 @@ export interface StoredFileResult {
   fileSize: number;
 }
 
+const MIME_TO_EXT: Record<string, string> = {
+  "application/pdf": ".pdf",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
+    ".docx",
+  "application/msword": ".doc",
+};
+
 @Injectable()
 export class ResumeStorageService {
   private readonly logger = new Logger(ResumeStorageService.name);
@@ -116,13 +123,13 @@ export class ResumeStorageService {
       fs.mkdirSync(userDir, { recursive: true });
     }
 
-    const ext = path.extname(file.originalname).toLowerCase() || ".pdf";
-    const uniqueKey = `${crypto.randomUUID()}${ext}`;
+    const safeExt = MIME_TO_EXT[file.mimetype] || ".pdf";
+    const uniqueKey = `${crypto.randomUUID()}${safeExt}`;
     const destinationPath = path.join(userDir, uniqueKey);
 
     await fs.promises.writeFile(destinationPath, file.buffer);
 
-    const storageKey = path.join(userId, uniqueKey);
+    const storageKey = `${userId}/${uniqueKey}`;
     const fileUrl = `/api/v1/resumes/files/${storageKey}`;
 
     return {
@@ -134,49 +141,150 @@ export class ResumeStorageService {
   }
 
   /**
-   * Retrieve file path and check existence (for local files).
+   * Retrieve file path and check existence (for local files) without allowing path traversal.
    */
   getFilePath(storageKey: string): string | null {
-    const safeKey = path.normalize(storageKey).replace(/^(\.\.(\/|\\|$))+/, "");
-    const absolutePath = path.join(this.uploadBaseDir, safeKey);
-
-    if (!absolutePath.startsWith(this.uploadBaseDir)) {
+    if (!storageKey || storageKey.includes("\0") || storageKey.includes("\\")) {
       return null;
     }
 
-    if (!fs.existsSync(absolutePath)) {
+    const baseDir = path.resolve(this.uploadBaseDir);
+    const segments = storageKey.split("/").filter(Boolean);
+    if (
+      segments.length !== 2 ||
+      segments.some((seg) => seg === "." || seg === "..")
+    ) {
       return null;
     }
 
-    return absolutePath;
+    const resolvedPath = path.resolve(baseDir, segments[0], segments[1]);
+    if (!resolvedPath.startsWith(baseDir + path.sep)) {
+      return null;
+    }
+
+    if (!fs.existsSync(resolvedPath)) {
+      return null;
+    }
+
+    return resolvedPath;
+  }
+
+  /**
+   * Verify whether a storage key or URL belongs to the specified user.
+   */
+  belongsToUser(storageKeyOrUrl: string, userId: string): boolean {
+    if (
+      !storageKeyOrUrl ||
+      !userId ||
+      storageKeyOrUrl.includes("\0") ||
+      storageKeyOrUrl.includes("\\") ||
+      storageKeyOrUrl.includes("..")
+    ) {
+      return false;
+    }
+
+    if (storageKeyOrUrl.startsWith("/api/v1/resumes/files/")) {
+      const localKey = storageKeyOrUrl.slice("/api/v1/resumes/files/".length);
+      const segments = localKey.split("/").filter(Boolean);
+      return segments.length === 2 && segments[0] === userId;
+    }
+
+    const cloudinaryTarget = this.extractCloudinaryTarget(storageKeyOrUrl);
+    if (cloudinaryTarget) {
+      return cloudinaryTarget.publicId.startsWith(
+        `ai-career-agent/resumes/${userId}/`,
+      );
+    }
+
+    const segments = storageKeyOrUrl.split("/").filter(Boolean);
+    return segments.length === 2 && segments[0] === userId;
+  }
+
+  private extractCloudinaryTarget(storageKeyOrUrl: string): {
+    publicId: string;
+    resourceType: "image" | "raw" | "video";
+    fromUrl: boolean;
+  } | null {
+    const urlMatch = storageKeyOrUrl.match(
+      /^https?:\/\/res\.cloudinary\.com\/[^/]+\/(image|raw|video)\/upload\/(?:v\d+\/)?(.+)$/i,
+    );
+    if (urlMatch) {
+      const resourceType = urlMatch[1].toLowerCase() as
+        "image" | "raw" | "video";
+      const rawPath = decodeURIComponent(urlMatch[2].split("?")[0]);
+      const publicId =
+        resourceType === "raw" ? rawPath : rawPath.replace(/\.[^/.]+$/, "");
+      return { publicId, resourceType, fromUrl: true };
+    }
+
+    if (storageKeyOrUrl.startsWith("ai-career-agent/resumes/")) {
+      const isRawExt = /\.(docx?|doc)$/i.test(storageKeyOrUrl);
+      return {
+        publicId: isRawExt
+          ? storageKeyOrUrl
+          : storageKeyOrUrl.replace(/\.[^/.]+$/, ""),
+        resourceType: isRawExt ? "raw" : "image",
+        fromUrl: false,
+      };
+    }
+
+    return null;
   }
 
   /**
    * Delete a stored file from Cloudinary or local storage.
    */
-  async deleteFile(storageKey: string): Promise<void> {
+  async deleteFile(storageKeyOrUrl: string): Promise<boolean> {
     if (
-      this.isCloudinaryConfigured &&
-      (storageKey.includes("/") || !storageKey.includes("."))
+      !storageKeyOrUrl ||
+      storageKeyOrUrl.includes("\0") ||
+      storageKeyOrUrl.includes("\\") ||
+      storageKeyOrUrl.includes("..")
     ) {
+      return false;
+    }
+
+    const cloudinaryTarget = this.extractCloudinaryTarget(storageKeyOrUrl);
+    if (cloudinaryTarget && this.isCloudinaryConfigured) {
       try {
-        await cloudinary.uploader.destroy(storageKey, { resource_type: "raw" });
-        return;
-      } catch (err) {
-        this.logger.warn(
-          `Failed to delete Cloudinary asset ${storageKey}`,
-          err,
-        );
+        const res = (await cloudinary.uploader.destroy(
+          cloudinaryTarget.publicId,
+          { resource_type: cloudinaryTarget.resourceType },
+        )) as { result?: string } | undefined;
+
+        if (
+          !cloudinaryTarget.fromUrl &&
+          res?.result !== "ok" &&
+          res?.result !== "not found"
+        ) {
+          const fallbackType =
+            cloudinaryTarget.resourceType === "raw" ? "image" : "raw";
+          await cloudinary.uploader.destroy(cloudinaryTarget.publicId, {
+            resource_type: fallbackType,
+          });
+        }
+        return true;
+      } catch {
+        this.logger.warn("Failed to delete Cloudinary resume asset");
+        return false;
       }
     }
 
-    const filePath = this.getFilePath(storageKey);
+    const normalizedLocalKey = storageKeyOrUrl.replace(
+      /^\/api\/v1\/resumes\/files\//,
+      "",
+    );
+    const filePath = this.getFilePath(normalizedLocalKey);
     if (filePath && fs.existsSync(filePath)) {
       try {
         await fs.promises.unlink(filePath);
-      } catch (err) {
-        this.logger.warn(`Failed to delete physical file ${storageKey}`, err);
+        return true;
+      } catch {
+        this.logger.warn("Failed to delete local resume asset");
+        return false;
       }
     }
+
+    return true;
   }
 }

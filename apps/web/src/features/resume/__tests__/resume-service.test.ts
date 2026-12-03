@@ -1,5 +1,11 @@
-import { resumeService, BackendResume } from "../services/resume.service";
+import {
+  resumeService,
+  toResume,
+  BackendResume,
+} from "../services/resume.service";
+import { builderService } from "../services/builder.service";
 import { apiClient } from "@/lib/api-client";
+import type { ResumeContent, ResumeTheme } from "../types/resume.types";
 
 jest.mock("@/lib/api-client", () => ({
   apiClient: {
@@ -115,5 +121,69 @@ describe("Resume Service (Web)", () => {
       title: "Updated Title",
     });
     expect(updated.title).toBe("Updated Title");
+  });
+
+  it("preserves customSections and themeConfig in toResume and prevents MOCK_PROFILE overwrite on load", async () => {
+    const savedContent: ResumeContent = {
+      personal: {
+        firstName: "Priya",
+        lastName: "Sharma",
+        headline: "Backend Engineer",
+        email: "priya@example.com",
+        phone: "9999999999",
+        city: "Bengaluru",
+        country: "India",
+      },
+      summary: { summary: "Distributed systems engineer." },
+      experience: [],
+      education: [],
+      skills: [],
+      projects: [],
+      certifications: [],
+      languages: [],
+      socialLinks: [],
+      sectionsOrder: ["personal", "summary"],
+      hiddenSections: [],
+      customSections: [],
+    };
+    const savedTheme: Partial<ResumeTheme> = {
+      primaryColor: "#111827",
+      activePreset: "developer",
+    };
+
+    const rawSaved: BackendResume = {
+      ...mockBackendResume,
+      customSections: savedContent as unknown as Record<string, unknown>,
+      themeConfig: savedTheme as unknown as Record<string, unknown>,
+    };
+
+    const mapped = toResume(rawSaved);
+    expect(mapped.content?.personal.firstName).toBe("Priya");
+    expect(mapped.theme?.activePreset).toBe("developer");
+
+    (apiClient.get as jest.Mock).mockResolvedValue(rawSaved);
+    const loaded = await builderService.loadResume("res-123");
+
+    expect(loaded.content?.personal.firstName).toBe("Priya");
+    expect(loaded.theme?.activePreset).toBe("developer");
+    expect(apiClient.patch).not.toHaveBeenCalled();
+
+    (apiClient.patch as jest.Mock).mockResolvedValue(rawSaved);
+    await builderService.saveResume(loaded);
+    expect(apiClient.patch).toHaveBeenCalledWith(
+      "/resumes/res-123",
+      expect.objectContaining({
+        customSections: savedContent,
+        themeConfig: savedTheme,
+      }),
+    );
+  });
+
+  it("propagates API errors on create and update instead of returning fake success", async () => {
+    (apiClient.patch as jest.Mock).mockRejectedValue(new Error("Unauthorized"));
+
+    await expect(
+      resumeService.update("res-123", { title: "Fail" }),
+    ).rejects.toThrow("Unauthorized");
   });
 });

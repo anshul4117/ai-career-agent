@@ -18,6 +18,56 @@ export class ApiError extends Error {
 }
 
 let activeRefreshPromise: Promise<boolean> | null = null;
+let cachedCsrfToken: string | null = null;
+
+function readCookie(name: string): string | null {
+  if (typeof document === "undefined") return null;
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = document.cookie.match(
+    new RegExp(`(?:^|;\\s*)${escaped}=([^;]*)`),
+  );
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+function captureCsrfHeader(res: Response) {
+  const token = res.headers?.get?.("x-csrf-token");
+  if (token) {
+    cachedCsrfToken = token;
+  }
+}
+
+async function ensureCsrfToken(): Promise<string | null> {
+  const fromCookie = readCookie("aca-csrf-token");
+  if (fromCookie) {
+    cachedCsrfToken = fromCookie;
+    return fromCookie;
+  }
+  if (cachedCsrfToken) {
+    return cachedCsrfToken;
+  }
+  if (typeof window === "undefined") {
+    return null;
+  }
+  try {
+    const res = await fetch(`${API_BASE}/auth/csrf`, {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    });
+    captureCsrfHeader(res);
+    if (res.ok) {
+      const body = (await res.json()) as { csrfToken?: string };
+      if (body?.csrfToken) {
+        cachedCsrfToken = body.csrfToken;
+      }
+    }
+  } catch {
+    // Best effort; fallback to Origin check on server
+  }
+  return cachedCsrfToken;
+}
+
+const MUTATION_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
 async function executeSilentRefresh(): Promise<boolean> {
   // If running in browser and no session indicator cookie exists, avoid sending 401 refresh request
@@ -34,15 +84,18 @@ async function executeSilentRefresh(): Promise<boolean> {
 
   activeRefreshPromise = (async () => {
     try {
+      const csrfToken = await ensureCsrfToken();
       const refreshRes = await fetch(`${API_BASE}/auth/refresh`, {
         method: "POST",
         credentials: "include",
         headers: {
           "Content-Type": "application/json",
           Accept: "application/json",
+          ...(csrfToken ? { "X-CSRF-Token": csrfToken } : {}),
         },
         body: JSON.stringify({}),
       });
+      captureCsrfHeader(refreshRes);
       return refreshRes.ok;
     } catch {
       return false;
@@ -60,6 +113,13 @@ async function request<T>(
   isRetry = false,
 ): Promise<T> {
   const url = `${API_BASE}${path}`;
+  const method = (init.method || "GET").toUpperCase();
+  const isAuthBootstrap =
+    path.startsWith("/auth/login") || path.startsWith("/auth/register");
+  const csrfToken =
+    MUTATION_METHODS.has(method) && !isAuthBootstrap
+      ? await ensureCsrfToken()
+      : null;
 
   const res = await fetch(url, {
     ...init,
@@ -67,9 +127,11 @@ async function request<T>(
     headers: {
       "Content-Type": "application/json",
       Accept: "application/json",
+      ...(csrfToken ? { "X-CSRF-Token": csrfToken } : {}),
       ...(init.headers ?? {}),
     },
   });
+  captureCsrfHeader(res);
 
   if (!res.ok) {
     // If unauthorized and not already retrying, attempt silent refresh via HttpOnly refresh cookie
@@ -139,8 +201,10 @@ export const apiClient = {
     path: string,
     formData: FormData,
     init?: RequestInit,
+    isRetry = false,
   ): Promise<T> => {
     const url = `${API_BASE}${path}`;
+    const csrfToken = await ensureCsrfToken();
     const res = await fetch(url, {
       ...init,
       method: "POST",
@@ -148,11 +212,20 @@ export const apiClient = {
       body: formData,
       headers: {
         Accept: "application/json",
+        ...(csrfToken ? { "X-CSRF-Token": csrfToken } : {}),
         ...(init?.headers ?? {}),
       },
     });
+    captureCsrfHeader(res);
 
     if (!res.ok) {
+      if (res.status === 401 && !isRetry) {
+        const refreshed = await executeSilentRefresh();
+        if (refreshed) {
+          return apiClient.upload<T>(path, formData, init, true);
+        }
+      }
+
       let data: unknown;
       try {
         data = await res.json();
